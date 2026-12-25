@@ -36,6 +36,15 @@ db.exec(`
     location TEXT
   );
   CREATE INDEX IF NOT EXISTS by_account_driver ON account_rides(driverId);
+  CREATE TABLE IF NOT EXISTS account_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    senderId INTEGER NOT NULL REFERENCES account_rides(id) ON DELETE CASCADE,
+    recipientId INTEGER NOT NULL REFERENCES account_rides(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    sentAt INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS by_account_sender ON account_messages(senderId, recipientId);
+  CREATE INDEX IF NOT EXISTS by_account_recipient ON account_messages(recipientId);
 `)
 
 function fail(message, status = 400) {
@@ -213,10 +222,17 @@ function cleanupAuth(now) {
   for (const [key, limit] of mailLimits) if (limit.until <= now) mailLimits.delete(key)
 }
 
+const conversation = `(senderId = $rideId AND recipientId = $peerId)
+  OR (senderId = $peerId AND recipientId = $rideId)`
+const history = db.prepare(`SELECT id, senderId, text, sentAt FROM account_messages WHERE ${conversation} ORDER BY id`)
+const trimHistory = db.prepare(`DELETE FROM account_messages WHERE id IN (
+  SELECT id FROM account_messages WHERE ${conversation} ORDER BY id DESC LIMIT -1 OFFSET 50)`)
+
 const all = db.prepare('SELECT id, owner = ? AS mine, trip, driverId, location FROM account_rides ORDER BY id')
 function state(owner, now) {
   const rows = all.all(owner).map(({ id, mine, trip, driverId, location }) => {
     const details = JSON.parse(trip)
+    if (!mine) delete details.locationOff
     return { mine, driverId, remaining: details.seats, trip: { ...details, id, location: JSON.parse(location) } }
   })
   const drivers = rows.filter(r => r.trip.role === 'driver')
@@ -226,7 +242,9 @@ function state(owner, now) {
   const peers = mine ? rows.filter(r => r.driverId === mine.trip.id || r.trip.id === mine.driverId) : []
   return {
     ride: mine?.trip || null,
-    peers: peers.map(r => r.trip),
+    peers: peers.map(r => ({
+      ...r.trip, messages: history.all({ rideId: mine.trip.id, peerId: r.trip.id })
+    })),
     remainingSeats: mine?.trip.role === 'driver' ? mine.remaining : null,
     counts: {
       driver: drivers.filter(d => d.remaining && d.trip.departAt >= now - windowMs).length,
@@ -237,7 +255,7 @@ function state(owner, now) {
 
 function action(path, data, owner, now, user) {
   if (path === '/api/state') return
-  const mine = db.prepare('SELECT id, driverId FROM account_rides WHERE owner = ?').get(owner)
+  const mine = db.prepare("SELECT id, driverId, trip->>'locationOff' AS locationOff FROM account_rides WHERE owner = ?").get(owner)
   if (path === '/api/profile') {
     if (mine) fail('行程结束后才能修改资料', 409)
     return
@@ -250,15 +268,30 @@ function action(path, data, owner, now, user) {
   }
   if (!mine) fail('当前没有进行中的行程', 409)
   if (mine.id !== data.rideId) fail('行程已变更，请重新确认', 409)
+  if (path === '/api/messages') {
+    const { rideId, peerId } = data
+    if (!Number.isSafeInteger(peerId)) fail('请选择聊天对象')
+    const paired = mine.driverId ? mine.driverId === peerId
+      : db.prepare('SELECT 1 FROM account_rides WHERE id = ? AND driverId = ?').get(peerId, mine.id)
+    if (!paired) fail('只能给当前匹配的同学发送消息', 409)
+    const text = field(data.text, '消息', 300)
+    if (text.includes('\0')) fail('消息含有无效字符')
+    db.prepare('INSERT INTO account_messages(senderId, recipientId, text, sentAt) VALUES (?, ?, ?, ?)')
+      .run(mine.id, peerId, text, now)
+    trimHistory.run({ rideId, peerId })
+    return
+  }
   if (path === '/api/location') {
-    let location = null
-    if (data.clear !== true) {
-      if (mine.driverId && data.driverId !== mine.driverId) fail('车主已变更，请重新确认位置共享', 409)
-      if (!mine.driverId && !db.prepare('SELECT 1 FROM account_rides WHERE driverId = ?').get(mine.id)) {
-        fail('匹配成功后才能共享位置', 409)
-      }
-      location = JSON.stringify({ ...coords(data), updatedAt: now })
+    if (data.clear === true) {
+      db.prepare("UPDATE account_rides SET location = NULL, trip = json_set(trip, '$.locationOff', json('true')) WHERE id = ?").run(mine.id)
+      return
     }
+    if (mine.locationOff) fail('本次行程已停止共享位置', 409)
+    if (mine.driverId && data.driverId !== mine.driverId) fail('匹配的车主已变更', 409)
+    if (!mine.driverId && !db.prepare('SELECT 1 FROM account_rides WHERE driverId = ?').get(mine.id)) {
+      fail('匹配成功后才能共享位置', 409)
+    }
+    const location = JSON.stringify({ ...coords(data), updatedAt: now })
     db.prepare('UPDATE account_rides SET location = ? WHERE id = ?').run(location, mine.id)
   } else {
     if (path === '/api/complete') db.prepare('DELETE FROM account_rides WHERE driverId = ?').run(mine.id)
@@ -310,7 +343,7 @@ async function body(req) {
 }
 
 const findSession = db.prepare('SELECT email FROM sessions WHERE digest = ? AND expiresAt > ?')
-const posts = ['/api/rides', '/api/cancel', '/api/complete', '/api/location', '/api/profile',
+const posts = ['/api/rides', '/api/cancel', '/api/complete', '/api/location', '/api/messages', '/api/profile',
   '/api/auth/code', '/api/auth/verify', '/api/auth/logout']
 async function api(req, res, path) {
   const { origin, host, cookie } = req.headers

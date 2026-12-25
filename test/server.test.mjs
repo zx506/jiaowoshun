@@ -24,7 +24,9 @@ await once(server, 'listening')
 const origin = 'http://127.0.0.1:' + server.address().port
 after(() => server.close())
 
-function device() {
+// 模拟代理传入的独立设备地址，避免不同用例共用一个小时的发信额度。
+let deviceId = 0
+function device(ip = '192.0.2.' + ++deviceId) {
   let cookie = ''
   let account = ''
   let rideId
@@ -32,7 +34,7 @@ function device() {
     const post = route !== 'state'
     const res = await http(origin + '/api/' + route, {
       method: post ? 'POST' : 'GET',
-      headers: { origin, cookie, 'Content-Type': 'application/json', 'X-Account': email },
+      headers: { origin, cookie, 'X-Real-IP': ip, 'Content-Type': 'application/json', 'X-Account': email },
       body: post ? JSON.stringify({ rideId, ...data }) : undefined
     })
     const output = await res.json()
@@ -73,7 +75,7 @@ test('访客只能查看行程统计，非校内邮箱和发信失败都不能�
   const state = await d()
   assert.equal(state.user, null)
   assert.deepEqual(state.counts, { driver: 0, passenger: 0 })
-  for (const route of ['rides', 'profile', 'location', 'cancel', 'complete']) await d(route, {}, 401)
+  for (const route of ['rides', 'profile', 'location', 'messages', 'cancel', 'complete']) await d(route, {}, 401)
   for (const email of ['a@example.org', 'a@sjtu.edu.cn.org', '@sjtu.edu.cn', 'a@sjtu.edu.cn,b@sjtu.edu.cn']) {
     await d('auth/code', { email }, 400)
   }
@@ -189,9 +191,17 @@ test('按方向、时间、两端距离及空座自动匹配，取消可补位�
   const shared = await driver('location', from)
   assert.equal((await a()).peers[0].location.lat, from.lat)
   assert.ok(shared.ride.location.updatedAt)
+  const point = { ...to, rideId: second.ride.id, driverId: first.ride.id }
+  await b('location', point)
+  assert.equal((await driver()).peers[1].location.lat, to.lat)
+  assert.equal((await a()).peers.length, 1)
   for (const d of [c, stranger]) assert.deepEqual((await d()).peers, [])
-  await driver('location', { clear: true })
+  await driver('location', { clear: true, rideId: second.ride.id }, 409)
+  await driver('location', { clear: true, rideId: first.ride.id })
+  assert.equal((await driver()).ride.locationOff, true)
+  await driver('location', { ...from, rideId: first.ride.id }, 409)
   assert.equal((await a()).peers[0].location, null)
+  assert.equal((await b()).ride.location.lat, to.lat)
   await b('cancel')
   assert.equal((await c()).peers.length, 1)
   await a('complete')
@@ -204,6 +214,8 @@ test('按方向、时间、两端距离及空座自动匹配，取消可补位�
   }
   await driver('complete')
   assert.equal((await c()).ride, null)
+  assert.ok(!(await driver('rides', trip('driver'))).ride.locationOff)
+  await driver('cancel')
 })
 
 test('并发申请不会超售，取消司机后清除定位并重新匹配，过期行程自动删除', async t => {
@@ -243,4 +255,117 @@ test('短途反向行程不配对，地图范围外的坐标不能发布', async
   const same = await rider('rides', trip('passenger', { to: near }))
   assert.equal(same.peers.length, 1)
   await driver('complete')
+})
+
+test('车主与每组乘客双向私聊，其他乘客和未匹配用户不能读写', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const [driver, a, b, other] = await Promise.all([login(), login(), login(), login()])
+  const driverId = (await driver('rides', trip('driver', { seats: 2 }))).ride.id
+  const aId = (await a('rides', trip('passenger'))).ride.id
+  const bId = (await b('rides', trip('passenger'))).ride.id
+  const toA = { rideId: driverId, peerId: aId, text: ' 在北门等 ' }
+  const reply = { rideId: aId, peerId: driverId, text: '收到' }
+  await driver('messages', { ...toA, peerId: null }, 400)
+  for (const text of [' ', '好'.repeat(301), null, 42, 'a\0b']) {
+    await driver('messages', { ...toA, text }, 400)
+  }
+  await driver('messages', { ...toA, senderId: bId, sentAt: 0 })
+  const [first] = (await a()).peers[0].messages
+  assert.ok(first.id > 0)
+  assert.deepEqual(first, { id: first.id, senderId: driverId, text: '在北门等', sentAt: Date.now() })
+  const messages = (await a('messages', reply)).peers[0].messages
+  assert.deepEqual(messages.map(m => m.senderId), [driverId, aId])
+  assert.equal(messages[1].text, '收到')
+  assert.deepEqual((await driver()).peers.map(p => p.messages), [messages, []])
+  assert.deepEqual((await b()).peers[0].messages, [])
+  await b('messages', { ...reply, rideId: bId, peerId: aId }, 409)
+  await b('messages', reply, 409)
+  await other('messages', toA, 409)
+  const otherId = (await other('rides', trip('driver'))).ride.id
+  assert.deepEqual((await other()).peers, [])
+  await other('messages', { ...toA, rideId: otherId }, 409)
+  await driver('cancel')
+  assert.deepEqual((await other()).peers[0].messages, [])
+  await a('messages', reply, 409)
+  await driver('rides', trip('driver'))
+  await driver('messages', toA, 409)
+  await other('complete')
+  await driver('complete')
+})
+
+test('每组对话只保留最近 50 条，取消后重新配对不继承旧消息', async () => {
+  const [driver, a, b] = await Promise.all([login(), login(), login()])
+  const rideId = (await driver('rides', trip('driver', { seats: 2 }))).ride.id
+  const peerId = (await a('rides', trip('passenger'))).ride.id
+  const bId = (await b('rides', trip('passenger'))).ride.id
+  await b('messages', { rideId: bId, peerId: rideId, text: '好'.repeat(300) })
+  for (let i = 0; i <= 50; i++) await driver('messages', { rideId, peerId, text: String(i) })
+  const messages = (await a()).peers[0].messages
+  assert.deepEqual(messages.map(m => m.text), Array.from({ length: 50 }, (_, i) => String(i + 1)))
+  assert.equal((await b()).peers[0].messages.length, 1)
+  await a('cancel')
+  assert.deepEqual((await a('rides', trip('passenger'))).peers[0].messages, [])
+  await a('messages', { rideId: peerId, peerId: rideId, text: '旧行程' }, 409)
+  await driver('complete')
+  assert.deepEqual((await b()).peers, [])
+})
+
+test('同一来源的不同邮箱共用每小时 30 次的发送限额', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const clients = [device('203.0.113.5'), device('203.0.113.5')]
+  for (let i = 0; i < 30; i++) {
+    await clients[i % 2]('auth/code', { email: `quota${i}@sjtu.edu.cn` })
+  }
+  const request = { email: 'quota30@sjtu.edu.cn' }
+  await clients[0]('auth/code', request, 429)
+  assert.equal(inbox.has(request.email), false)
+  t.mock.timers.tick(60 * minute)
+  await clients[1]('auth/code', request)
+})
+
+test('多端登录同步私聊与停止共享，退出和重新配对后不串消息', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const email = 'multidevice@sjtu.edu.cn'
+  const [driver, phone] = await Promise.all([login(), login(email)])
+  const route = {
+    from: { name: '北区博士生公寓南门', lat: 31.041933, lng: 121.430890 },
+    to: { name: '闵行校区东大门', lat: 31.030739, lng: 121.443637 }
+  }
+  const passenger = await phone('rides', trip('passenger', route))
+  assert.deepEqual(passenger.peers, [])
+  t.mock.timers.tick(minute)
+  const car = await driver('rides', trip('driver', route))
+  const point = { ...route.from, driverId: car.ride.id }
+  const note = { peerId: car.ride.id, text: '南门见' }
+  await phone('location', point)
+  await phone('messages', note)
+  assert.equal((await driver()).peers[0].location.lat, route.from.lat)
+  const laptop = await login(email)
+  const synced = await laptop()
+  assert.equal(synced.ride.id, passenger.ride.id)
+  assert.deepEqual(synced.peers[0].messages.map(m => m.text), [note.text])
+  await laptop('messages', note, 409, 'different@sjtu.edu.cn')
+  await laptop('location', { clear: true })
+  assert.equal((await phone()).ride.locationOff, true)
+  await phone('location', point, 409)
+  const peer = (await driver()).peers[0]
+  assert.equal(peer.location, null)
+  assert.equal(peer.locationOff, undefined)
+  assert.equal(peer.messages.length, 1)
+  assert.ok(!JSON.stringify(peer).includes(email))
+  await laptop('auth/logout')
+  await laptop('messages', note, 401)
+  await laptop('location', point, 401)
+  await driver('cancel')
+  await driver('rides', trip('driver', route))
+  const rematched = await phone()
+  assert.equal(rematched.ride.locationOff, true)
+  assert.deepEqual(rematched.peers[0].messages, [])
+  await phone('messages', note, 409)
+  const newDriver = rematched.peers[0].id
+  await phone('location', { ...point, driverId: newDriver }, 409)
+  await phone('messages', { ...note, peerId: newDriver })
+  assert.equal((await driver()).peers[0].messages.length, 1)
+  await driver('complete')
+  assert.equal((await phone()).ride, null)
 })
