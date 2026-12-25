@@ -1,5 +1,5 @@
 import {places, setRoute, pick, closePick, toggleFull, displayPeople, locate, inArea, fit, icon, escapeText as esc} from './map.js'
-import {readProfile, writeProfile} from './profile.js'
+import {readDraft, writeDraft} from './profile.js'
 
 const $ = id=>document.getElementById(id)
 const dialog = document.querySelector('dialog')
@@ -7,8 +7,9 @@ const sheet = $('sheet')
 const content = $('content')
 const minute=60000
 const draft={role:'passenger',from:places[0],to:places[1],seats:1,departAt:0,note:''}
-let state={ride:null,peers:[]}, profile=readProfile(), busy=false, toastTimer, refreshTimer, locationTimer
-addEventListener('storage',()=>{profile=readProfile()})
+let state={ride:null,peers:[],user:null}, busy=false, toastTimer, refreshTimer, locationTimer
+const sessions=window.BroadcastChannel&&new BroadcastChannel('jiaowoshun.session')
+if(sessions)sessions.onmessage=()=>refresh()
 let sharing=false, reading=false
 const isDriver=()=>draft.role==='driver'
 const today = date=>new Date(date+8*3600000).toISOString().slice(0,10)
@@ -221,64 +222,121 @@ function summary(trip){
   return `<div class="mini-stops"><div><i></i>${esc(trip.from.name)}</div><div><i></i>${esc(trip.to.name)}</div></div>
     <div class="inline">${icon('clock-3')}${timeLabel(trip.departAt)}<span>·</span>${icon('users-round')}${trip.role==='driver'?'可载 ':''}${trip.seats} 人</div>`
 }
+let lastEmail='', resendAt=0
+function login(continueTo){
+  modal('校内邮箱登录',`<p>首次登录后，填写昵称和微信号或手机号即可注册。</p>
+    <label for="email">交大邮箱</label>
+    <input id="email" type="email" required maxlength="76" autocomplete="email" autocapitalize="none" placeholder="你的账号@sjtu.edu.cn" value="${esc(lastEmail)}">
+    <label for="code">邮箱验证码</label>
+    <div class="code-entry">
+      <input id="code" required inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="6 位验证码">
+      <button type="button" id="send-code" class="secondary">获取验证码</button>
+    </div>
+    <p id="mail-status" role="status" hidden>验证码已发送，5 分钟内有效。</p>
+    <button class="primary">验证并继续</button>
+    <div class="privacy">${icon('shield-check')}校内邮箱不会展示给同行者</div>`,async()=>{
+    const data={email:email.value,code:code.value}
+    if(await send('auth/verify',data)&&dialog.open&&code.isConnected){
+      clearTimeout(timer)
+      continueTo()
+    }
+  })
+  const email=$('email'), code=$('code'), button=$('send-code')
+  let timer
+  function countdown(){
+    clearTimeout(timer)
+    const seconds=Math.ceil((resendAt-Date.now())/1000)
+    button.disabled=seconds>0&&email.value.trim().toLowerCase()===lastEmail
+    button.textContent=button.disabled?seconds+' 秒后重发':'获取验证码'
+    if(button.disabled)timer=setTimeout(countdown,1000)
+  }
+  countdown()
+  dialog.addEventListener('close',()=>clearTimeout(timer),{once:true})
+  email.oninput=()=>{
+    $('mail-status').hidden=true
+    code.value=''
+    countdown()
+  }
+  button.onclick=async()=>{
+    if(busy||!email.reportValidity())return
+    email.readOnly=button.disabled=true
+    button.textContent='发送中…'
+    $('mail-status').hidden=true
+    const sent=await send('auth/code',{email:email.value})
+    email.readOnly=false
+    if(sent){
+      lastEmail=email.value.trim().toLowerCase()
+      resendAt=Date.now()+minute
+      if(dialog.open&&button.isConnected){
+        $('mail-status').hidden=false
+        code.value=''
+        code.focus()
+      }
+    }
+    if(button.isConnected&&dialog.open)countdown()
+  }
+}
 function details(submit){
-  const pending=readProfile('sessionStorage')
-  const person=pending||profile||{}
-  modal(submit?'确认行程':'我的资料',`${submit?summary(draft):'<p>保存后，当前浏览器会记住昵称和联系方式。</p>'}
+  if(!state.user)return login(()=>details(submit))
+  const {email,contact}=state.user
+  const pending=!state.ride&&readDraft(email)
+  const person=pending||state.user
+  const title=submit?'确认行程':contact?'我的资料':'完善资料'
+  let action=contact?'保存资料':'完成注册'
+  if(submit)action=contact?(isDriver()?'确认发布行程':'确认发布约车'):'完成注册并发布'
+  modal(title,`<p class="account-email">${icon('shield-check')}${esc(email)}</p>
+    ${submit?summary(draft):''}
     ${pending?'<p>已恢复上次未保存的输入。</p>':''}
-    <label for="nickname">昵称</label><input id="nickname" maxlength="20" required autocomplete="nickname" placeholder="怎么称呼你？" value="${esc(person.name||'')}">
-    <label for="contact">联系方式</label><input id="contact" maxlength="50" required placeholder="微信号或手机号码" value="${esc(person.contact||'')}">
-    <div class="privacy">${icon('shield-check')}仅匹配成功的${isDriver()?'乘客':'车主'}可见。本站未核验校内身份。</div>
-    ${submit?'<p class="sub">发布成功后，当前浏览器会记住昵称和联系方式。</p>':''}
-    <button class="primary">${submit?(isDriver()?'确认发布行程':'确认发布约车'):'保存资料'}</button>
-    ${!submit&&profile?'<button type="button" class="text-action" id="forget">清除本机资料</button>':''}`,async()=>{
+    <label for="nickname">昵称</label><input id="nickname" maxlength="20" required autocomplete="nickname" placeholder="怎么称呼你？" value="${esc(person.name)}">
+    <label for="contact">微信号或手机号</label><input id="contact" maxlength="20" required autocomplete="off" autocapitalize="none" placeholder="填写微信号或 11 位手机号" value="${esc(person.contact)}">
+    <div class="privacy">${icon('shield-check')}匹配后，同行者可见昵称和联系方式</div>
+    ${submit?'<p class="sub">发布后，昵称和联系方式将保存到账号。</p>':''}
+    ${state.ride?'<p class="sub">行程结束后可以修改资料。退出登录会保留当前行程。</p>':`<button class="primary">${action}</button>`}
+    ${submit?'':'<button type="button" class="text-action" id="logout">退出登录</button>'}`,async()=>{
+    if(state.ride)return
     const data={name:$('nickname').value.trim(),contact:$('contact').value.trim()}
     if(!data.name||!data.contact)return error('请填写昵称和联系方式。')
-    if(!submit){
-      profile=data
+    if(submit){
+      await send('rides',{...draft,...data,departAt:draft.departAt||Date.now()})
+    }else if(await send('profile',data)){
       dialog.close()
-      toast(writeProfile(profile)?'资料已保存在当前浏览器':'浏览器无法保存资料，刷新后需重新填写')
-      return
+      toast(contact?'资料已保存':'注册成功')
     }
-    await send('rides',{...draft,...data,departAt:draft.departAt||Date.now()})
   })
+  if($('logout'))$('logout').onclick=()=>send('auth/logout',{})
+  if(state.ride){
+    $('nickname').readOnly=$('contact').readOnly=true
+    return
+  }
   $('nickname').oninput=$('contact').oninput=()=>{
-    writeProfile({name:$('nickname').value,contact:$('contact').value},'sessionStorage')
+    writeDraft(email,{name:$('nickname').value,contact:$('contact').value})
   }
-  dialog.addEventListener('close',()=>writeProfile(null,'sessionStorage'),{once:true})
-  if($('forget'))$('forget').onclick=()=>{
-    if(!writeProfile(null))return error('无法清除资料，请检查浏览器存储权限。')
-    profile=undefined
-    dialog.close()
-    toast('已清除本机资料')
-  }
+  dialog.addEventListener('close',()=>writeDraft(email,null),{once:true})
 }
 $('publish').onclick=()=>{
   if(draft.from.lat===draft.to.lat&&draft.from.lng===draft.to.lng)return toast('出发地和目的地不能相同，请重新选点。')
   if(draft.departAt&&draft.departAt<Date.now()-minute)return toast('出发时间已过，请重新选择。')
   details(true)
 }
-$('profile').onclick=()=>{
-  if(state.ride){
-    const {name,contact}=state.ride
-    modal('我的资料',`<h3>${esc(name)}</h3><p>${esc(contact)}</p><h3>当前行程</h3><p>仅匹配的同学能看到这些信息。行程结束后可以修改或清除本机资料。</p>`)
-  }else details(false)
-}
-$('trips').onclick=()=>{
+$('profile').onclick=()=>details(false)
+$('trips').onclick=function trips(){
   if(!$('pick').hidden)closePick()
   toggleFull(false)
   sheet.scrollTop=0
+  if(!state.user)return login(trips)
+  if(!state.user.contact)return details(false)
   if(!state.ride){
     modal('我的行程',`<div class="empty">${icon('route')}<h3>还没有进行中的行程</h3><p>发布后可以在这里查看匹配进度。</p></div><button class="primary">去发布</button>`,()=>dialog.close())
   }else refresh()
 }
 $('help').onclick=()=>modal('使用帮助',`
-  <h3>如何顺路同行？</h3><p>选择乘客或车主，确认上车点、目的地、出发时间和人数。点击发布按钮后填写昵称和联系方式。</p>
+  <h3>如何登录？</h3><p>用 @sjtu.edu.cn 邮箱接收验证码。首次登录需手动填写昵称和微信号或手机号。点击右上角头像可修改资料或退出登录。</p>
+  <h3>如何顺路同行？</h3><p>选择乘客或车主，确认上车点、目的地、出发时间和人数。匹配成功后，同行者才能看到你的联系方式。</p>
   <h3>如何匹配？</h3><p>行程方向一致、两边出发时间相差不超过 15 分钟，起点之间和终点之间各相距 800 米以内，且车上空座足够，即可自动配对。请联系对方确认上车位置和时间。</p>
   <h3>如何标记我的位置？</h3><p>${gpsIssue||'请允许浏览器和网站访问位置。'}点击地图右侧的定位按钮，无法自动定位时可以手动选点。选择「仅在地图显示」不会把位置发送给其他人。</p>
   <h3>如何查看对方的位置？</h3><p>匹配后点击「共享我的位置」，可以手动标记并发送一次位置，或在 HTTPS 下开启持续定位。页面在前台时每 15 秒更新一次，停止共享后撤销。地图覆盖闵行校区周边，蓝色路线和用时为估算，虚线表示直线距离，仅供约定上下车点。</p>
-  <h3>行程保留多久？</h3><p>未匹配的行程在出发 15 分钟后失效，已匹配的行程最迟在出发 2 小时后清除。请在同一个浏览器查看行程，清除网站数据会失去访问权限。</p>
-  <h3>出行提醒</h3><p>这是同学互助工具，未接入学校身份认证。上车前请自行核实对方身份及车辆信息。</p>
+  <h3>行程保留多久？</h3><p>未匹配的行程在出发 15 分钟后失效，已匹配的行程最迟在出发 2 小时后清除。在其他设备上用同一邮箱登录，即可查看当前行程。</p>
+  <h3>出行提醒</h3><p>本站只验证校内邮箱，微信号和手机号由用户自行填写。上车前请自行核实对方身份及车辆信息。</p>
   <button class="primary">知道了</button>`,()=>dialog.close())
 function renderOngoing(){
   const {ride,peers,remainingSeats}=state
@@ -377,9 +435,22 @@ async function sendLocation(button,driverId=state.peers[0]?.id){
 }
 function sync(next){
   const previous=state
+  if(previous.user&&previous.user.email!==next.user?.email){
+    stopSharing()
+    writeDraft(previous.user.email,null)
+    location.reload()
+    return
+  }
   state=next
-  if(!next.peers.length||(next.ride?.role==='passenger'&&previous.peers[0]?.id!==next.peers[0]?.id))stopSharing()
+  if(!previous.user&&next.user){
+    $('profile').querySelector('span').hidden=true
+    $('profile').querySelector('img').hidden=false
+    $('profile').setAttribute('aria-label','我的资料')
+    if(!busy&&dialog.open&&$('email'))dialog.close()
+  }
   const tripChanged=previous.ride?.id!==next.ride?.id
+  if(tripChanged||!next.peers.length||(previous.ride?.location&&!next.ride?.location)||
+     (next.ride?.role==='passenger'&&previous.peers[0]?.id!==next.peers[0]?.id))stopSharing()
   const paired=next.peers.map(p=>p.id).join()!==previous.peers.map(p=>p.id).join()
   const changed=tripChanged||paired||JSON.stringify(next.ride?.location)!==JSON.stringify(previous.ride?.location)||
     next.peers.some((p,i)=>p.location?.updatedAt!==previous.peers[i]?.location?.updatedAt)
@@ -394,11 +465,9 @@ function sync(next){
     $('book').hidden=!!next.ride
     $('ongoing').hidden=!next.ride
     if(next.ride){
-      const {role,from,to,seats,name,contact}=next.ride
+      const {role,from,to,seats}=next.ride
       Object.assign(draft,{role,from,to,seats})
-      profile={name,contact}
-      writeProfile(null,'sessionStorage')
-      if(!writeProfile(profile))toast('当前浏览器无法保存资料，下次发布可能需要重新填写')
+      writeDraft(next.user.email,null)
     }else{
       draft.note=''
       draft.departAt=0
@@ -414,11 +483,13 @@ function sync(next){
   displayPeople(next.ride,next.peers,tripChanged||paired||firstLocation)
 }
 async function request(action,data){
+  if(data&&state.ride)data={...data,rideId:state.ride.id}
   const options=data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{}
+  if(data&&state.user)options.headers['X-Account']=state.user.email
   if(AbortSignal.timeout)options.signal=AbortSignal.timeout(12000)
   const response=await fetch('/api/'+action,options)
   const result=await response.json()
-  if(!response.ok)throw new Error(result.error)
+  if(!response.ok)throw Object.assign(new Error(result.error),{status:response.status})
   return result
 }
 let revision=0, offline=false
@@ -426,13 +497,16 @@ async function send(action,data){
   if(busy)return false
   busy=true
   revision++
+  if($('error'))$('error').hidden=true
   const button=content.querySelector('.primary')
   if(button)button.disabled=true
   try{
     const next=await request(action,data)
-    sync(next)
+    if(action==='auth/verify'||action==='auth/logout')sessions?.postMessage('changed')
+    if(action!=='auth/code')sync(next)
     return true
   }catch(e){
+    if(e.status===401||e.status===409)setTimeout(refresh,0)
     error(e instanceof TypeError||e.name==='TimeoutError'?'网络连接失败，请稍后再试。':e.message)
     return false
   }finally{

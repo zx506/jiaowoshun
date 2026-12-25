@@ -23,6 +23,7 @@ header{height:var(--header);display:flex;align-items:center;background:white;pad
 nav{margin-left:auto;gap:32px;font-weight:500;font-size:15px}
 nav button{height:44px;color:#354058}
 nav img{display:block;width:40px;height:40px;border-radius:50%}
+#profile span{color:var(--blue);font-weight:600;padding:8px 15px;background:#ecf3ff;border-radius:12px}
 main{height:calc(100vh - var(--header));height:calc(100dvh - var(--header));position:relative;isolation:isolate;background:#eff2f5}
 #mapArea,#map{position:absolute;inset:0}
 #mapArea{z-index:0;isolation:isolate;overflow:hidden}
@@ -171,6 +172,12 @@ input:focus,textarea:focus{border-color:#5390ff;background:white}
 #content .row button{flex:1}
 #content .privacy{justify-content:flex-start}
 #content .row{margin:16px 0}
+.code-entry{display:flex;gap:10px}
+.code-entry input{min-width:0}
+.code-entry button{font-size:14px;width:110px;flex:none;height:auto;border-radius:12px}
+#mail-status{margin-top:8px;color:#16765e}
+.account-email{display:flex;align-items:center;gap:6px;color:#405b86}
+.account-email svg{color:var(--blue);width:18px}
 .choice-row{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:18px 0 5px}
 .choice-row button,.quick{background:var(--light);font-size:15px;height:45px;border-radius:12px;font-weight:500}
 .choice-row [aria-pressed=true],.quick[aria-pressed=true]{color:var(--blue);box-shadow:0 0 0 1.5px var(--blue) inset;background:#ecf3ff}

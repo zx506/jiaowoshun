@@ -1,10 +1,10 @@
-const key='jiaowoshun.profile'
+const key='jiaowoshun.draft'
 
-export function readProfile(storage='localStorage'){
+export function readDraft(email){
   try{
-    const value=JSON.parse(globalThis[storage].getItem(key))
-    if(typeof value?.name==='string'&&value.name.length<=20&&
-       typeof value.contact==='string'&&value.contact.length<=50){
+    const value=JSON.parse(sessionStorage.getItem(key))
+    if(value?.email===email&&typeof value.name==='string'&&value.name.length<=20&&
+       typeof value.contact==='string'&&value.contact.length<=20){
       return {name:value.name,contact:value.contact}
     }
   }catch{
@@ -12,12 +12,12 @@ export function readProfile(storage='localStorage'){
   }
 }
 
-export function writeProfile(person,storage='localStorage'){
+export function writeDraft(email,person){
   try{
     if(person){
       const {name,contact}=person
-      globalThis[storage].setItem(key,JSON.stringify({name,contact}))
-    }else globalThis[storage].removeItem(key)
+      sessionStorage.setItem(key,JSON.stringify({email,name,contact}))
+    }else sessionStorage.removeItem(key)
     return true
   }catch{
     return false

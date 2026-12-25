@@ -1,40 +1,34 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { readProfile, writeProfile } from '../public/profile.js'
+import { readDraft, writeDraft } from '../public/profile.js'
 
-test('资料与临时输入分别保存，只保留本人的昵称和联系方式', () => {
-  const person={name:'小交',contact:'test_01'}
+const email='student@sjtu.edu.cn'
+
+test('仅同一账号可恢复本页未保存的昵称和联系方式，关闭表单时清除', () => {
+  const items=new Map()
+  const storage={
+    getItem:key=>items.get(key)??null,
+    setItem:(key,value)=>items.set(key,value),
+    removeItem:key=>items.delete(key)
+  }
+  Object.defineProperty(globalThis,'sessionStorage',{value:storage,configurable:true})
   const draft={name:'修改中',contact:''}
-  const storage=()=>{
-    const items=new Map()
-    return {
-      getItem:key=>items.get(key)??null,
-      setItem:(key,value)=>items.set(key,value),
-      removeItem:key=>items.delete(key)
-    }
-  }
-  for(const key of ['localStorage','sessionStorage']){
-    Object.defineProperty(globalThis,key,{value:storage(),configurable:true})
-  }
-  assert.equal(readProfile(),undefined)
-  assert.ok(writeProfile({...person,location:{lat:31},note:'行程备注'}))
-  assert.deepEqual(JSON.parse(localStorage.getItem('jiaowoshun.profile')),person)
-  assert.ok(writeProfile(draft,'sessionStorage'))
-  assert.deepEqual(readProfile('sessionStorage'),draft)
-  assert.ok(writeProfile(null,'sessionStorage'))
-  assert.equal(readProfile('sessionStorage'),undefined)
-  assert.deepEqual(readProfile(),person)
-  assert.ok(writeProfile(null))
-  assert.equal(readProfile(),undefined)
+  assert.equal(readDraft(email),undefined)
+  assert.ok(writeDraft(email,{...draft,location:{lat:31},note:'行程备注'}))
+  assert.deepEqual(JSON.parse(items.get('jiaowoshun.draft')),{email,...draft})
+  assert.deepEqual(readDraft(email),draft)
+  assert.equal(readDraft('other@sjtu.edu.cn'),undefined)
+  assert.ok(writeDraft(email,null))
+  assert.equal(readDraft(email),undefined)
 })
 
-test('损坏的资料或禁用网站存储不影响打开页面', () => {
-  for(const raw of ['{','{"name":1,"contact":null}']){
+test('损坏的草稿或禁用网站存储不影响打开页面', () => {
+  for(const raw of ['{',JSON.stringify({email,name:1,contact:null})]){
     const storage={getItem:()=>raw}
-    Object.defineProperty(globalThis,'localStorage',{value:storage,configurable:true})
-    assert.equal(readProfile(),undefined)
+    Object.defineProperty(globalThis,'sessionStorage',{value:storage,configurable:true})
+    assert.equal(readDraft(email),undefined)
   }
-  Object.defineProperty(globalThis,'localStorage',{get(){throw new Error('blocked')}})
-  assert.equal(readProfile(),undefined)
-  assert.equal(writeProfile({name:'小交',contact:'test_01'}),false)
+  Object.defineProperty(globalThis,'sessionStorage',{get(){throw new Error('blocked')}})
+  assert.equal(readDraft(email),undefined)
+  assert.equal(writeDraft(email,{name:'小交',contact:'test_01'}),false)
 })
