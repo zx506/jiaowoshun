@@ -263,15 +263,15 @@ export function pick(mode,callback,reason=''){
   pickMode=mode
   onPick=callback
   selected=null
-  const mine=mode==='mine',share=mode==='share'
+  const mine=mode==='mine'
   const canSetStart=mine&&!$('book').hidden
-  $('pick-title').textContent={from:'选择出发地',to:'选择目的地',mine:'手动标记我的位置',share:'发送我的位置'}[mode]
+  $('pick-title').textContent={from:'选择出发地',to:'选择目的地',mine:'手动标记我的位置'}[mode]
   $('pick-reason').hidden=!reason
   $('pick-reason').textContent=reason
-  $('pick-name').hidden=share||mine
+  $('pick-name').hidden=mine
   $('pick-name').value=''
   $('pick-name').placeholder='地点名称（选填）'
-  $('pick-save').textContent=share?'发送给同行同学':mine?'仅在地图显示':'确认选点'
+  $('pick-save').textContent=mine?'仅在地图显示':'确认选点'
   $('pick-save').className=canSetStart?'secondary':'primary'
   $('pick-save').disabled=true
   $('use-as-start').hidden=!canSetStart
