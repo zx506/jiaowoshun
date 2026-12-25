@@ -1,0 +1,121 @@
+/* Shared route lists in the board and the active trip sheet */
+#board{color:var(--blue);font-weight:600}
+#open-board{margin-top:10px;height:48px;font-size:16px}
+.join-seats{grid-template-columns:repeat(var(--cols,4),1fr);margin:8px 0 4px}
+#reload-board{color:#1959db;font-size:14px;min-height:36px}
+dialog:has(.board-view){width:min(510px,calc(100vw - 32px))}
+.board-roles{margin:0 0 14px}
+.board-roles button{font-size:15px;height:40px}
+.route-filter,.board-filter,.flow-tools{display:flex;align-items:center;gap:10px}
+.route-filter input{min-width:0;padding:10px 12px;min-height:44px}
+#reverse{width:36px;height:40px;color:#4b6390;flex-shrink:0;transform:rotate(90deg)}
+.board-filter{margin-top:10px}
+.board-filter select{font:inherit;font-size:14px;min-width:0;flex:1;background:white;border:1px solid #dde4ef;border-radius:11px;color:#41506a;padding:9px;height:42px}
+#content .board-view .row{margin:12px 0 0}
+#content .board-view .row button{flex:none;padding:0 6px}
+#board-count{font-size:14px;color:var(--gray);font-weight:500}
+#board-return{margin-top:16px}
+.ride-row{padding:16px 0;border-top:1px solid var(--stroke)}
+.ride-row:first-child{border-top:none}
+.schedule,.ride-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.schedule strong{font-size:17px;letter-spacing:.2px;font-variant-numeric:tabular-nums}
+.schedule span{font-size:13px;font-weight:600;padding:5px 9px;border-radius:8px;margin-left:auto}
+.offering{color:#067154;background:#e1f8ef}
+.seeking{color:#1c59cf;background:#ebf2ff}
+.pair{margin:13px 0;position:relative;font-size:15px;font-weight:550}
+.pair div{display:flex;align-items:center;gap:11px;overflow-wrap:anywhere}
+.pair div+div{margin-top:8px}
+.pair div:before{content:"";width:6px;height:6px;border:3px solid var(--start);border-radius:50%;flex:none;background:white}
+.pair div+div:before{border-color:var(--end)}
+.pair:after{content:"";position:absolute;left:5px;top:50%;transform:translateY(-50%);height:14px;border-left:2px dotted #b4becf}
+.proximity{color:#526682;font-size:13px;margin-bottom:9px}
+.ride-actions{justify-content:flex-end}
+.ride-actions:empty{display:none}
+.ride-actions small{font-size:13px;color:#586783;margin-right:auto}
+.ride-actions button{border-radius:11px;font-size:14px;font-weight:550;padding:8px 13px;min-height:40px}
+.ride-actions .solid{background:var(--blue);color:white}
+.ride-actions .minor{background:var(--light);color:#415474}
+.ride-actions svg{width:15px;height:15px}
+@media(hover:hover){
+  .ride-actions .solid:hover{background:#1356e8}
+  .ride-actions .minor:hover{background:#e6edfa}
+}
+.flow-tools{margin-top:16px}
+.flow-tools button{font-size:14px;min-height:44px;height:auto;padding:10px 5px;gap:5px;border-radius:12px}
+.flow-tools svg{width:17px;height:17px}
+#ongoing h3{margin:20px 0 0}
+#ongoing>.primary{margin:12px 0}
+#ongoing .person-info .pair-status{margin-top:6px;padding-top:10px;border-top:1px solid var(--stroke)}
+#ongoing .pair-status button{font-size:13px;padding:6px 9px}
+#ongoing .location-status{margin:10px 0}
+#ongoing .location-status button{flex-shrink:0}
+.steps{display:flex;padding:0;margin:16px 0 6px;list-style:none;font-size:13px;color:#798599}
+.steps li{flex:1;position:relative;text-align:center}
+.steps li:before{content:"";display:block;margin:0 auto 7px;width:10px;height:10px;border-radius:50%;background:#dce3ef;box-shadow:0 0 0 3px white;position:relative;z-index:1}
+.steps li+li:after{content:"";position:absolute;height:2px;background:#dce3ef;top:4px;right:50%;width:100%}
+.steps .reached{color:#185dd3}
+.steps .reached:before,.steps .reached:after{background:var(--blue)}
+.steps [aria-current=step]{font-weight:650}
+.steps [aria-current=step]:before{box-shadow:0 0 0 4px #dfebff}
+#share-text{margin-top:14px;line-height:1.65;overflow-wrap:anywhere;font-size:15px;resize:none}
+.vehicle-fields{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:10px}
+.vehicle-fields input{padding-inline:10px}
+#plate{text-transform:uppercase}
+.vehicle-info{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;padding:10px 12px;margin:8px 0;background:#edf4ff;color:#174ba8;border-radius:12px}
+.vehicle-info span{display:inline-flex;align-items:center;gap:5px;font-size:13px}
+.vehicle-info svg{width:17px;height:17px}
+.vehicle-info strong{font-size:18px;letter-spacing:.04em;font-variant-numeric:tabular-nums}
+.vehicle-info b{margin-left:auto;font-size:14px;color:#243650;overflow-wrap:anywhere}
+#trip-vehicle{grid-column:1/-1}
+#trip-vehicle .vehicle-info{margin:0 0 12px;background:white}
+.current-trip{padding:15px 16px 9px;background:var(--light);border-radius:16px;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+.current-trip h3{margin:0}
+.current-trip p,.current-trip .pair,#back-to-ride{grid-column:1/-1}
+.current-trip p{margin:6px 0}
+.current-trip .tag{padding:4px 10px;font-size:13px;background:#e3edff}
+#back-to-ride{min-height:42px;justify-content:space-between;border-top:1px solid #e0e6f0;color:#1959db;font-size:15px;font-weight:600}
+.past-trips h3{margin:21px 0 3px}
+#history-list{margin:0;padding:0;list-style:none}
+.history-row{display:flex;align-items:center;gap:12px;padding:14px 0;border-bottom:1px solid var(--stroke)}
+.history-row span{display:inline-flex;align-items:center;gap:5px;border-radius:10px;font-size:14px;font-weight:600;padding:8px;flex:none}
+.history-row svg{width:17px;height:17px}
+.history-row>svg{color:#078662;margin-left:auto}
+.history-row strong{font-size:15px}
+.history-row time,#history-status{font-size:13px;color:var(--gray);line-height:1.6}
+.history-row time{display:block;font-variant-numeric:tabular-nums;margin-top:2px}
+#history-status{margin-top:10px}
+#history-more{margin-top:12px;font-size:15px;height:44px}
+#dialogForm:has(.past-trips){padding-top:0}
+#dialogForm:has(.past-trips) .dialog-head{position:sticky;top:0;background:white;z-index:2;padding:18px 0 14px;margin-bottom:0}
+@media(max-width:900px){
+  .campus{display:none}
+}
+@media(max-width:760px){
+  dialog:has(.board-view){width:100%}
+  body:has(#ongoing:not([hidden])) #toast{top:calc(var(--header) + 10px);bottom:auto}
+  nav{gap:12px}
+  nav button{font-size:14px;gap:4px}
+  #board svg,#trips svg{display:none}
+  #profile span{padding:7px 10px}
+  #dialogForm:has(.board-view){padding-top:0}
+  #dialogForm:has(.board-view) .dialog-head{position:sticky;top:0;background:white;z-index:2;padding:17px 0 13px;margin-bottom:0}
+  #ongoing .steps{margin:14px 0}
+  .ride-row{padding:13px 0}
+  .privacy{line-height:1.5}
+}
+@media(max-width:390px){
+  nav{gap:9px}
+  nav button{font-size:13px}
+  #profile span{padding:6px 8px}
+  .brand{font-size:16px;gap:4px}
+  .brand img{width:28px;height:28px}
+  #ongoing{padding-left:15px;padding-right:15px}
+  .ride-actions{gap:5px}
+  .ride-actions button{padding:7px 9px}
+  .flow-tools button{font-size:13px}
+}
+@media(max-width:345px){
+  nav{gap:7px}
+  .brand img{display:none}
+  #help{width:23px}
+}
