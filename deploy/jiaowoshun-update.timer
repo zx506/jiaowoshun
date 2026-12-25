@@ -1,0 +1,10 @@
+[Unit]
+Description=Check GitHub Actions for jiaowoshun releases
+
+[Timer]
+OnActiveSec=5s
+OnUnitInactiveSec=90s
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target

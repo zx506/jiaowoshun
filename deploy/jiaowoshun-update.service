@@ -1,0 +1,14 @@
+[Unit]
+Description=Deploy tested jiaowoshun main commits
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/jiaowoshun/update.py
+TimeoutStartSec=3min
+UMask=0022
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/jiaowoshun
+ProtectHome=yes
+PrivateTmp=yes
