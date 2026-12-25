@@ -40,8 +40,8 @@ test('分享文案使用固定北京时间，不包含备注、账号、联系�
 
 test('找车信息在当前行程展示，不混入历史、分享和发车大厅，兼容未填写车辆的旧行程', () => {
   const views = rideViews(String, String, String)
-  const car = {...driver,vehicle:{plate:'沪AD12345',color:'湖蓝色'}}
-  const fields = /沪AD12345|湖蓝色/
+  const car = {...driver,gender:'female',vehicle:{plate:'沪AD12345',color:'湖蓝色'}}
+  const fields = /沪AD12345|湖蓝色|female|女/
   assert.doesNotMatch(views.routeRow(car,''),fields)
   assert.doesNotMatch(shareText(car,'link'),fields)
   assert.doesNotMatch(views.historyRow({...car,completedAt:now}),fields)

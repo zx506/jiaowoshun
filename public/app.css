@@ -178,6 +178,40 @@ input:focus,textarea:focus{border-color:#5390ff;background:white}
 #mail-status{margin-top:8px;color:#16765e}
 .account-email{display:flex;align-items:center;gap:6px;color:#405b86}
 .account-email svg{color:var(--blue);width:18px}
+.account-email span{min-width:0}
+.password-field{position:relative}
+.password-field input{padding-right:62px}
+.password-field button{position:absolute;top:0;bottom:0;right:3px;width:56px;color:var(--blue);font-size:14px}
+.login-links{display:flex;justify-content:space-between;gap:8px}
+.login-links button{min-height:44px;color:var(--blue);font-size:14px}
+#content .login-links+.primary{margin-top:6px}
+.auth-secondary{margin-top:12px;font-size:16px}
+.field-hint,.gender-fields p{margin-top:8px;font-size:13px}
+.gender-fields{border:0;min-width:0;margin:15px 0 0;padding:0}
+.gender-fields legend{padding:0;font-size:14px;font-weight:550}
+.gender-fields div{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.gender-fields label{position:relative;margin:7px 0 0;cursor:pointer}
+.gender-fields input{position:absolute;opacity:0;inset:0;min-height:0;margin:0;cursor:pointer}
+.gender-fields span{display:block;text-align:center;border-radius:12px;background:var(--light);line-height:44px}
+.gender-fields input:checked+span{color:var(--blue);background:#ecf3ff;box-shadow:inset 0 0 0 1.5px var(--blue)}
+.gender-fields input:focus-visible+span{outline:3px solid #76a5ff;outline-offset:2px}
+.account-card{display:flex;align-items:center;gap:14px;padding:16px;background:#eff5ff;border-radius:16px}
+.account-card img{width:50px;height:50px;flex:none;border-radius:50%}
+.account-card>div{min-width:0}
+.account-card strong{font-size:19px;overflow-wrap:anywhere}
+.account-card p{margin-top:3px;color:#405b86}
+.account-data{font-size:14px;margin:16px 0;padding:0 2px}
+.account-data>div{display:flex;justify-content:space-between;gap:16px;margin:10px 0}
+.account-data dt{flex:none;color:var(--gray)}
+.account-data dd{margin:0;overflow-wrap:anywhere;text-align:right}
+.account-actions{border-top:1px solid var(--stroke)}
+.account-actions button{justify-content:flex-start;width:100%;gap:12px;padding:15px 2px;font-size:16px;border-bottom:1px solid var(--stroke)}
+.account-actions svg{color:var(--blue)}
+.account-actions svg:last-child{margin-left:auto;color:#8191aa;width:17px}
+.auth-notice,.auth-success{margin:0 0 14px;border-radius:12px;padding:10px 12px}
+.auth-notice{background:#fff6e8;color:#925204}
+.auth-success{background:#e7f8f0;color:#067554}
+.peer-gender{display:inline-block;vertical-align:middle;color:#425675;background:#eef3f9;font-size:12px;border-radius:6px;margin-left:7px;padding:2px 6px;font-weight:500}
 .choice-row{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:18px 0 5px}
 .choice-row button,.quick{background:var(--light);font-size:15px;height:45px;border-radius:12px;font-weight:500}
 .choice-row [aria-pressed=true],.quick[aria-pressed=true]{color:var(--blue);box-shadow:0 0 0 1.5px var(--blue) inset;background:#ecf3ff}

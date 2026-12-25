@@ -1,4 +1,5 @@
-import { hash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
+import { hash, randomBytes, randomInt, scrypt, timingSafeEqual } from 'node:crypto'
+import { promisify } from 'node:util'
 import { readFile, realpath } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { isIP } from 'node:net'
@@ -23,7 +24,9 @@ db.exec(`
     id INTEGER PRIMARY KEY,
     email TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL,
-    contact TEXT NOT NULL
+    contact TEXT NOT NULL,
+    gender TEXT CHECK (gender IN ('male','female')),
+    passwordHash TEXT
   );
   CREATE TABLE IF NOT EXISTS sessions (
     digest TEXT PRIMARY KEY,
@@ -105,6 +108,11 @@ db.exec(`
     FROM ride_history h LEFT JOIN ride_thanks t USING (passengerRide);
 `)
 
+// 旧账号原地升级，保留行程、历史和会话所依赖的 id 与邮箱。NULL 表示未设置。
+const accountColumns = db.prepare('PRAGMA table_info(accounts)').all().map(c => c.name)
+if (!accountColumns.includes('gender')) db.exec("ALTER TABLE accounts ADD COLUMN gender TEXT CHECK (gender IN ('male','female'))")
+if (!accountColumns.includes('passwordHash')) db.exec('ALTER TABLE accounts ADD COLUMN passwordHash TEXT')
+
 function fail(message, status = 400) {
   throw Object.assign(new Error(message), { status })
 }
@@ -124,52 +132,59 @@ function campusEmail(value) {
   return email
 }
 
-// 验证码只留在单进程内存中，重启后须重新获取。
-const codes = new Map()
-const mailLimits = new Map()
-function limitMail(key, max, now) {
-  let limit = mailLimits.get(key)
-  if (!limit || limit.until <= now) {
-    limit = { count: 0, until: now + 60 * minute }
-    mailLimits.set(key, limit)
-  }
-  if (limit.count >= max) fail('验证码发送过于频繁，请稍后再试', 429)
-  limit.count++
+function clientIp(req) {
+  const ip = req.socket.remoteAddress
+  const realIp = req.headers['x-real-ip']
+  const localProxy = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(ip)
+  return localProxy && isIP(realIp) ? realIp : ip
 }
 
-async function sendCode(email, req) {
+// 验证码与验证通过后的短期凭据都不落库，也不授予行程访问权。
+const codes = new Map()
+const tickets = new Map()
+const limits = new Map()
+function takeLimit(key, max, now, minutes = 60) {
+  let limit = limits.get(key)
+  if (!limit || limit.until <= now) {
+    limit = { count: 0, until: now + minutes * minute }
+    limits.set(key, limit)
+  }
+  if (limit.count >= max) fail(key.startsWith('mail:') ? '验证码发送过于频繁，请稍后再试' : '尝试次数过多，请 15 分钟后再试或找回密码', 429)
+  limit.count++
+  return limit
+}
+
+async function sendCode(email, purpose, req) {
   const { RESEND_API_KEY, MAIL_FROM } = process.env
   if (!RESEND_API_KEY || !MAIL_FROM) fail('尚未配置验证码邮件服务，请联系管理员', 503)
   const now = Date.now()
   if (codes.get(email)?.sentAt > now - minute) fail('请在 60 秒后重新获取验证码', 429)
-  const ip = req.socket.remoteAddress
-  const realIp = req.headers['x-real-ip']
-  const localProxy = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(ip)
-  limitMail(localProxy && isIP(realIp) ? realIp : ip, 30, now)
-  limitMail(email, 5, now)
+  takeLimit('mail:' + clientIp(req), 30, now)
+  takeLimit('mail:' + email, 5, now)
   const code = String(randomInt(1_000_000)).padStart(6, '0')
-  const challenge = { sentAt: now, attempts: 5 }
+  const challenge = { sentAt: now, attempts: 5, purpose }
+  const label = purpose === 'reset' ? '重置密码' : '注册或首次设置密码'
   codes.set(email, challenge)
   try {
     const response = await fetch('https://api.resend.com/emails', {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
       headers: { Authorization: 'Bearer ' + RESEND_API_KEY, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        from: MAIL_FROM, to: [email], subject: '交我顺 · 邮箱验证码',
-        text: `你的交我顺验证码是 ${code}，5 分钟内有效。请勿转发给他人。如非本人操作，请忽略此邮件。`
+        from: MAIL_FROM, to: [email], subject: '交我顺 · ' + label,
+        text: `你正在交我顺${label}。验证码是 ${code}，5 分钟内有效。请勿转发给他人。如非本人操作，请忽略此邮件。`
       })
     })
     if (!response.ok || !(await response.json()).id) throw new Error()
     challenge.code = Buffer.from(code)
   } catch {
-    codes.delete(email)
+    if (codes.get(email) === challenge) codes.delete(email)
     fail('验证码邮件发送失败，请稍后重试', 502)
   }
 }
 
-function verifyCode(email, code, now) {
+function verifyCode(email, purpose, code, now) {
   const challenge = codes.get(email)
-  if (!challenge?.code || challenge.sentAt <= now - 5 * minute || !challenge.attempts) {
+  if (!challenge?.code || challenge.purpose !== purpose || challenge.sentAt <= now - 5 * minute || !challenge.attempts) {
     fail('验证码已失效，请重新获取')
   }
   if (typeof code !== 'string' || !/^\d{6}$/.test(code) || !timingSafeEqual(challenge.code, Buffer.from(code))) {
@@ -177,6 +192,18 @@ function verifyCode(email, code, now) {
     fail(challenge.attempts ? '验证码错误，请检查后重试' : '验证码已失效，请重新获取')
   }
   delete challenge.code
+  const person = account.get(email)
+  if (purpose === 'setup' && person?.passwordHash) fail('此邮箱已设置密码，请直接登录或找回密码', 409)
+  if (purpose === 'reset' && !person?.passwordHash) fail('此邮箱尚未设置密码，请选择注册或首次设置密码', 409)
+  const mode = purpose === 'reset' ? 'reset' : person ? 'upgrade' : 'register'
+  const ticket = randomBytes(32).toString('hex')
+  tickets.set(email, { mode, digest: hash('sha256', ticket), until: now + 10 * minute })
+  return { ticket, mode }
+}
+
+function genderValue(value) {
+  if (value == null || value === 'male' || value === 'female') return value ?? null
+  fail('请选择男、女或不透露')
 }
 
 function profile(data) {
@@ -284,7 +311,8 @@ function cleanup(now) {
 
 function cleanupAuth(now) {
   for (const [email, entry] of codes) if (entry.sentAt <= now - 5 * minute) codes.delete(email)
-  for (const [key, limit] of mailLimits) if (limit.until <= now) mailLimits.delete(key)
+  for (const [email, entry] of tickets) if (entry.until <= now) tickets.delete(email)
+  for (const [key, limit] of limits) if (limit.until <= now) limits.delete(key)
 }
 
 const conversation = `(senderId = $rideId AND recipientId = $peerId)
@@ -297,6 +325,7 @@ const all = db.prepare('SELECT id, owner, trip, driverId, location, phase, share
 const source = db.prepare('SELECT sessionDigest = ? AS mine FROM flow_sources WHERE rideId = ?')
 const pending = db.prepare('SELECT * FROM ride_requests WHERE driver = ? OR passenger = ? ORDER BY id')
 const takeSeat = db.prepare('UPDATE flow_rides SET driverId = ? WHERE id = ? AND driverId IS NULL')
+const peerGender = db.prepare('SELECT gender FROM accounts WHERE id = ?')
 const setPhase = db.prepare('UPDATE flow_rides SET phase = ? WHERE id = ?')
 const removeRide = db.prepare('DELETE FROM flow_rides WHERE id = ?')
 const recordGroup = db.prepare(`INSERT INTO ride_history
@@ -408,9 +437,15 @@ function state(owner, now, digest) {
     ride: mine ? { ...details(mine), locationOff: !sharing } : null,
     meetingAt, arrivalReady, locationReady, canShareLocation: !!sharing?.mine && locationReady,
     share: canShare ? { ...listing(mine), key: mine.shareKey } : null,
-    peers: peers.map(r => ({
-      ...details(r), messages: history.all({ rideId: mine.id, peerId: r.id })
-    })),
+    peers: peers.map(r => {
+      // 每组乘客分别确认。占座、车主报到或其他组上车都不能解锁这组资料。
+      const passenger = mine === driver ? r : mine
+      const gender = passenger.phase === 'boarded' && peerGender.get(r.owner)?.gender
+      return {
+        ...details(r), ...(gender ? { gender } : {}),
+        messages: history.all({ rideId: mine.id, peerId: r.id })
+      }
+    }),
     requests: requests.filter(r => !r.declined).map(r => {
       const peer = byId.get(r.driver === mine.id ? r.passenger : r.driver)
       return { id: r.id, outgoing: r.sender === mine.id, expiresAt: r.expiresAt,
@@ -585,21 +620,23 @@ const completedTrips = db.prepare(`
     SELECT 'passenger', passengerRide, seats, completedAt
     FROM ride_history WHERE passengerAccount = $owner
   ) ORDER BY completedAt DESC, tripId DESC LIMIT $limit OFFSET $offset`)
-const account = db.prepare('SELECT id, name, contact FROM accounts WHERE email = ?')
-const saveAccount = db.prepare(`INSERT INTO accounts(email, name, contact) VALUES (?, ?, ?)
-  ON CONFLICT(email) DO UPDATE SET name = excluded.name, contact = excluded.contact
-  RETURNING id, name, contact`)
+const account = db.prepare('SELECT id, name, contact, gender, passwordHash FROM accounts WHERE email = ?')
+const saveAccount = db.prepare('UPDATE accounts SET name = ?, contact = ?, gender = ? WHERE email = ?')
 function transact(path, data, email, digest, now) {
   db.exec('BEGIN IMMEDIATE')
   try {
     cleanup(now)
-    let person
+    const person = email && account.get(email)
+    if (email && !person) fail('请重新登录', 401)
     if (path === '/api/profile' || path === '/api/rides' || path === '/api/join') {
-      const { name, contact } = profile(data)
-      person = saveAccount.get(email, name, contact)
-    } else if (email) person = account.get(email)
+      if (path !== '/api/profile' && !person.passwordHash) fail('请先验证邮箱并设置登录密码', 403)
+      Object.assign(person, profile(data))
+      if (path === '/api/profile' && data.gender !== undefined) person.gender = genderValue(data.gender)
+      saveAccount.run(person.name, person.contact, person.gender, email)
+    }
     const owner = person?.id ?? null
-    const user = email ? { email, name: person?.name ?? '', contact: person?.contact ?? '' } : null
+    const user = person ? { email, name: person.name, contact: person.contact,
+      gender: person.gender, needsPassword: !person.passwordHash } : null
     if (path === '/api/history') {
       const { offset = 0 } = data
       if (!Number.isSafeInteger(offset) || offset < 0) fail('无效的历史行程分页位置')
@@ -639,10 +676,136 @@ async function body(req) {
   return data
 }
 
-const findSession = db.prepare('SELECT email FROM sessions WHERE digest = ? AND expiresAt > ?')
+// V1.3 可能存在只验过邮箱、尚未建档的会话。它们不能代替注册。
+const findSession = db.prepare(`SELECT s.email FROM sessions s JOIN accounts a ON a.email = s.email
+  WHERE s.digest = ? AND s.expiresAt > ?`)
+const insertSession = db.prepare('INSERT INTO sessions(digest, email, expiresAt) VALUES (?, ?, ?)')
+const derive = promisify(scrypt)
+const passwordOptions = { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 }
+const dummySalt = randomBytes(16)
+let hashing = 0
+
+async function derivePassword(password, salt) {
+  if (hashing >= 8) fail('登录服务繁忙，请稍后再试', 503)
+  hashing++
+  try { return await derive(password, salt, 32, passwordOptions) }
+  finally { hashing-- }
+}
+
+async function encodePassword(password, email) {
+  if (typeof password !== 'string' || !password.trim() || [...password].length < 12 || [...password].length > 128) {
+    fail('登录密码请填写 12 至 128 个字符，不能全是空格')
+  }
+  if (password.trim().toLowerCase() === email) fail('请勿使用邮箱地址作为密码')
+  const salt = randomBytes(16)
+  const key = await derivePassword(password, salt)
+  return ['scrypt-v1', salt.toString('hex'), key.toString('hex')].join('$')
+}
+
+async function checkPassword(email, password, stored, req) {
+  const ipLimit = takeLimit('ip:' + clientIp(req), 60, Date.now(), 15)
+  const key = 'password:' + email
+  const emailLimit = takeLimit(key, 5, Date.now(), 15)
+  // 未注册和未设密的邮箱也执行同样的计算，并统一返回错误。
+  const parts = /^scrypt-v1\$([a-f0-9]{32})\$([a-f0-9]{64})$/.exec(stored)
+  const salt = parts ? Buffer.from(parts[1], 'hex') : dummySalt
+  const entered = typeof password === 'string' ? password : ''
+  let actual
+  try {
+    actual = await derivePassword(entered, salt)
+  } catch (error) {
+    ipLimit.count--
+    emailLimit.count--
+    throw error
+  }
+  if (!parts || !timingSafeEqual(actual, Buffer.from(parts[2], 'hex'))) {
+    fail('邮箱或密码不正确。未设过密码的老用户请先设置密码', 401)
+  }
+  ipLimit.count--
+  if (limits.get(key) === emailLimit) limits.delete(key)
+}
+
+function verifiedTicket(email, value, reset) {
+  const entry = tickets.get(email)
+  if (!entry || entry.until <= Date.now() || (entry.mode === 'reset') !== reset ||
+      typeof value !== 'string' || hash('sha256', value) !== entry.digest) {
+    fail('邮箱验证已失效，请重新验证')
+  }
+  return entry
+}
+
+async function authenticate(path, input, req, sessionEmail, digest, setSession) {
+  const change = path === '/api/auth/change'
+  const reset = path === '/api/auth/reset'
+  const login = path === '/api/auth/login'
+  if (change && !sessionEmail) fail('请先登录', 401)
+  const email = change ? sessionEmail : campusEmail(input.email)
+  const before = account.get(email)
+  if (sessionEmail && !change && (email !== sessionEmail || before?.passwordHash || reset || login)) {
+    fail('当前账号已登录，请刷新页面', 409)
+  }
+  if (path === '/api/auth/code' || path === '/api/auth/verify') {
+    const purpose = input.purpose ?? 'setup'
+    if (!['setup','reset'].includes(purpose) || (sessionEmail && purpose !== 'setup')) fail('无效的验证用途')
+    if (path === '/api/auth/verify') return verifyCode(email, purpose, input.code, Date.now())
+    await sendCode(email, purpose, req)
+    return {}
+  }
+
+  let registration, ticket, passwordHash
+  if (login || change) {
+    await checkPassword(email, change ? input.currentPassword : input.password, before?.passwordHash, req)
+    if (change && input.currentPassword === input.password) fail('新密码不能与当前密码相同')
+  } else {
+    ticket = verifiedTicket(email, input.ticket, reset)
+    if (ticket.mode === 'register') registration = { ...profile(input), gender: genderValue(input.gender) }
+  }
+  if (!login) passwordHash = await encodePassword(input.password, email)
+
+  // 异步计算期间可能已有其他设备改密、退出或使用了这张凭据。重查后同步提交。
+  const now = Date.now()
+  const token = randomBytes(32).toString('hex')
+  const nextDigest = hash('sha256', token)
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    if (ticket) verifiedTicket(email, input.ticket, reset)
+    const current = account.get(email)
+    if (current?.id !== before?.id || current?.passwordHash !== before?.passwordHash ||
+        (sessionEmail && findSession.get(digest, now)?.email !== email)) {
+      fail('账号状态已变化，请重新登录', 409)
+    }
+    if (registration) {
+      db.prepare('INSERT INTO accounts(email, name, contact, gender, passwordHash) VALUES (?, ?, ?, ?, ?)')
+        .run(email, registration.name, registration.contact, registration.gender, passwordHash)
+    } else if (!login) {
+      db.prepare('UPDATE accounts SET passwordHash = ? WHERE email = ?').run(passwordHash, email)
+    }
+    if (!reset) {
+      insertSession.run(nextDigest, email, now + sessionSeconds * 1000)
+      // 仍在本机完成改密或首次设密时，原发布会话的定位资格随本机轮换，其他设备不能接管。
+      if (sessionEmail) db.prepare('UPDATE flow_sources SET sessionDigest = ? WHERE sessionDigest = ?').run(nextDigest, digest)
+    }
+    if (!login) db.prepare('DELETE FROM sessions WHERE email = ? AND digest <> ?').run(email, nextDigest)
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+  if (!login) {
+    tickets.delete(email)
+    const challenge = codes.get(email)
+    if (challenge) codes.set(email, { sentAt: challenge.sentAt })
+    limits.delete('password:' + email)
+  }
+  if (reset) return {}
+  setSession(token)
+  return transact('/api/state', {}, email, nextDigest, now)
+}
+
 const posts = ['/api/rides', '/api/join', '/api/cancel', '/api/complete', '/api/location', '/api/messages', '/api/profile',
   '/api/board', '/api/history', '/api/request', '/api/respond', '/api/arrive', '/api/boarded', '/api/depart', '/api/unpair',
-  '/api/auth/code', '/api/auth/verify', '/api/auth/logout']
+  '/api/auth/code', '/api/auth/verify', '/api/auth/setup', '/api/auth/login', '/api/auth/reset',
+  '/api/auth/change', '/api/auth/logout']
 async function api(req, res, path) {
   const { origin, host, cookie } = req.headers
   const post = posts.includes(path)
@@ -654,29 +817,18 @@ async function api(req, res, path) {
   const input = post ? await body(req) : {}
   const now = Date.now()
   const token = cookie?.match(/(?:^|;\s*)jws_session=([0-9a-f]{64})(?:;|$)/)?.[1]
-  let digest = token && hash('sha256', token)
+  const digest = token && hash('sha256', token)
   let email = digest && findSession.get(digest, now)?.email
   function setSession(value) {
     res.setHeader('Set-Cookie', `jws_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${value ? sessionSeconds : 0}${secure ? '; Secure' : ''}`)
   }
-  if (path === '/api/auth/code' || path === '/api/auth/verify') {
-    if (email) fail('已登录，请刷新页面', 409)
-    email = campusEmail(input.email)
-    if (path === '/api/auth/code') {
-      await sendCode(email, req)
-      return res.end('{}')
-    }
-    verifyCode(email, input.code, now)
-    const value = randomBytes(32).toString('hex')
-    digest = hash('sha256', value)
-    db.prepare('INSERT INTO sessions(digest, email, expiresAt) VALUES (?, ?, ?)')
-      .run(digest, email, now + sessionSeconds * 1000)
-    setSession(value)
-    path = '/api/state'
-  } else if (post) {
-    if (!email) fail('请先登录校内邮箱', 401)
+  if (post) {
     // 其他标签页可能已切换账号，不能把旧表单或位置提交给新账号。
-    if (req.headers['x-account'] !== email) fail('登录账号已变更，请刷新页面', 409)
+    if (email && req.headers['x-account'] !== email) fail('登录账号已变更，请刷新页面', 409)
+    if (path.startsWith('/api/auth/') && path !== '/api/auth/logout') {
+      return res.end(JSON.stringify(await authenticate(path, input, req, email, digest, setSession)))
+    }
+    if (!email) fail('请先登录校内邮箱', 401)
     if (path === '/api/auth/logout') {
       db.prepare('DELETE FROM sessions WHERE digest = ?').run(digest)
       setSession('')

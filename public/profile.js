@@ -1,5 +1,15 @@
 const key='jiaowoshun.draft'
 
+export function passwordError(value, confirm){
+  const length=[...value].length
+  if(!value.trim()||length<12||length>128)return '登录密码请填写 12 至 128 个字符，不能全是空格。'
+  return value===confirm?'':'两次输入的密码不一致，请重新确认。'
+}
+
+export function genderLabel(value){
+  return value==='male'?'男':value==='female'?'女':''
+}
+
 export function readDraft(email){
   try{
     const value=JSON.parse(sessionStorage.getItem(key))
