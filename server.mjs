@@ -28,6 +28,7 @@ db.exec(`
     email TEXT NOT NULL,
     expiresAt INTEGER NOT NULL
   );
+  CREATE INDEX IF NOT EXISTS by_session_expiry ON sessions(expiresAt);
   CREATE TABLE IF NOT EXISTS account_rides (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     owner INTEGER NOT NULL UNIQUE REFERENCES accounts(id),
@@ -36,6 +37,16 @@ db.exec(`
     location TEXT
   );
   CREATE INDEX IF NOT EXISTS by_account_driver ON account_rides(driverId);
+  CREATE TABLE IF NOT EXISTS location_sources (
+    rideId INTEGER PRIMARY KEY REFERENCES account_rides(id) ON DELETE CASCADE,
+    sessionDigest TEXT NOT NULL UNIQUE REFERENCES sessions(digest) ON DELETE CASCADE
+  );
+  CREATE TRIGGER IF NOT EXISTS clear_shared_location AFTER DELETE ON location_sources
+  BEGIN
+    UPDATE account_rides SET location = NULL WHERE id = OLD.rideId;
+  END;
+  UPDATE account_rides SET location = NULL WHERE location IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM location_sources WHERE rideId = account_rides.id);
   CREATE TABLE IF NOT EXISTS account_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     senderId INTEGER NOT NULL REFERENCES account_rides(id) ON DELETE CASCADE,
@@ -209,7 +220,10 @@ const cleanupQueries = rideTables.map(table => ({
     AND (location->>'updatedAt' < ? OR (driverId IS NULL
       AND NOT EXISTS (SELECT 1 FROM ${table} p WHERE p.driverId = ${table}.id)))`)
 }))
+const expireSessions = db.prepare('DELETE FROM sessions WHERE expiresAt <= ?')
 function cleanup(now) {
+  // 读取行程之前撤销已过期会话的位置，不等下一轮定时清理。
+  expireSessions.run(now)
   for (const { expire, forget } of cleanupQueries) {
     expire.run(now - 120 * minute, now - windowMs)
     forget.run(now - 5 * minute)
@@ -217,7 +231,6 @@ function cleanup(now) {
 }
 
 function cleanupAuth(now) {
-  db.prepare('DELETE FROM sessions WHERE expiresAt <= ?').run(now)
   for (const [email, entry] of codes) if (entry.sentAt <= now - 5 * minute) codes.delete(email)
   for (const [key, limit] of mailLimits) if (limit.until <= now) mailLimits.delete(key)
 }
@@ -229,10 +242,11 @@ const trimHistory = db.prepare(`DELETE FROM account_messages WHERE id IN (
   SELECT id FROM account_messages WHERE ${conversation} ORDER BY id DESC LIMIT -1 OFFSET 50)`)
 
 const all = db.prepare('SELECT id, owner = ? AS mine, trip, driverId, location FROM account_rides ORDER BY id')
-function state(owner, now) {
+// 只在服务端比较发布会话，客户端只拿到自己的共享状态。
+const source = db.prepare('SELECT sessionDigest = ? AS mine FROM location_sources WHERE rideId = ?')
+function state(owner, now, digest) {
   const rows = all.all(owner).map(({ id, mine, trip, driverId, location }) => {
     const details = JSON.parse(trip)
-    if (!mine) delete details.locationOff
     return { mine, driverId, remaining: details.seats, trip: { ...details, id, location: JSON.parse(location) } }
   })
   const drivers = rows.filter(r => r.trip.role === 'driver')
@@ -240,8 +254,11 @@ function state(owner, now) {
   match(drivers, passengers, now - windowMs)
   const mine = rows.find(r => r.mine)
   const peers = mine ? rows.filter(r => r.driverId === mine.trip.id || r.trip.id === mine.driverId) : []
+  const sharing = mine && source.get(digest, mine.trip.id)
+  if (mine && !sharing) mine.trip.locationOff = true
   return {
     ride: mine?.trip || null,
+    canShareLocation: !!sharing?.mine,
     peers: peers.map(r => ({
       ...r.trip, messages: history.all({ rideId: mine.trip.id, peerId: r.trip.id })
     })),
@@ -253,9 +270,9 @@ function state(owner, now) {
   }
 }
 
-function action(path, data, owner, now, user) {
+function action(path, data, owner, now, user, digest) {
   if (path === '/api/state') return
-  const mine = db.prepare("SELECT id, driverId, trip->>'locationOff' AS locationOff FROM account_rides WHERE owner = ?").get(owner)
+  const mine = db.prepare('SELECT id, driverId FROM account_rides WHERE owner = ?').get(owner)
   if (path === '/api/profile') {
     if (mine) fail('行程结束后才能修改资料', 409)
     return
@@ -263,7 +280,8 @@ function action(path, data, owner, now, user) {
   if (path === '/api/rides') {
     if (mine) fail('你已有进行中的行程，请先完成或取消', 409)
     const trip = { ...validateTrip(data, now), name: user.name, contact: user.contact }
-    db.prepare('INSERT INTO account_rides(owner, trip) VALUES (?, ?)').run(owner, JSON.stringify(trip))
+    const { lastInsertRowid } = db.prepare('INSERT INTO account_rides(owner, trip) VALUES (?, ?)').run(owner, JSON.stringify(trip))
+    db.prepare('INSERT INTO location_sources(rideId, sessionDigest) VALUES (?, ?)').run(lastInsertRowid, digest)
     return
   }
   if (!mine) fail('当前没有进行中的行程', 409)
@@ -283,10 +301,13 @@ function action(path, data, owner, now, user) {
   }
   if (path === '/api/location') {
     if (data.clear === true) {
-      db.prepare("UPDATE account_rides SET location = NULL, trip = json_set(trip, '$.locationOff', json('true')) WHERE id = ?").run(mine.id)
+      // 同账号的任何设备均可撤回，删除后无法在本次行程内重建。
+      db.prepare('DELETE FROM location_sources WHERE rideId = ?').run(mine.id)
       return
     }
-    if (mine.locationOff) fail('本次行程已停止共享位置', 409)
+    const sharing = source.get(digest, mine.id)
+    if (!sharing) fail('本次行程已停止共享位置', 409)
+    if (!sharing.mine) fail('只有发布行程的设备可以共享位置', 403)
     if (mine.driverId && data.driverId !== mine.driverId) fail('匹配的车主已变更', 409)
     if (!mine.driverId && !db.prepare('SELECT 1 FROM account_rides WHERE driverId = ?').get(mine.id)) {
       fail('匹配成功后才能共享位置', 409)
@@ -304,8 +325,7 @@ const account = db.prepare('SELECT id, name, contact FROM accounts WHERE email =
 const saveAccount = db.prepare(`INSERT INTO accounts(email, name, contact) VALUES (?, ?, ?)
   ON CONFLICT(email) DO UPDATE SET name = excluded.name, contact = excluded.contact
   RETURNING id, name, contact`)
-function transact(path, data, email) {
-  const now = Date.now()
+function transact(path, data, email, digest, now) {
   db.exec('BEGIN IMMEDIATE')
   try {
     cleanup(now)
@@ -316,8 +336,8 @@ function transact(path, data, email) {
     } else if (email) person = account.get(email)
     const owner = person?.id ?? null
     const user = email ? { email, name: person?.name ?? '', contact: person?.contact ?? '' } : null
-    action(path, data, owner, now, user)
-    const result = { user, ...state(owner, now) }
+    action(path, data, owner, now, user, digest)
+    const result = { user, ...state(owner, now, digest) }
     db.exec('COMMIT')
     return result
   } catch (error) {
@@ -356,7 +376,7 @@ async function api(req, res, path) {
   const input = post ? await body(req) : {}
   const now = Date.now()
   const token = cookie?.match(/(?:^|;\s*)jws_session=([0-9a-f]{64})(?:;|$)/)?.[1]
-  const digest = token && hash('sha256', token)
+  let digest = token && hash('sha256', token)
   let email = digest && findSession.get(digest, now)?.email
   function setSession(value) {
     res.setHeader('Set-Cookie', `jws_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${value ? sessionSeconds : 0}${secure ? '; Secure' : ''}`)
@@ -370,8 +390,9 @@ async function api(req, res, path) {
     }
     verifyCode(email, input.code, now)
     const value = randomBytes(32).toString('hex')
+    digest = hash('sha256', value)
     db.prepare('INSERT INTO sessions(digest, email, expiresAt) VALUES (?, ?, ?)')
-      .run(hash('sha256', value), email, now + sessionSeconds * 1000)
+      .run(digest, email, now + sessionSeconds * 1000)
     setSession(value)
     path = '/api/state'
   } else if (post) {
@@ -385,7 +406,7 @@ async function api(req, res, path) {
       path = '/api/state'
     }
   }
-  res.end(JSON.stringify(transact(path, input, email)))
+  res.end(JSON.stringify(transact(path, input, email, digest, now)))
 }
 
 const types = {

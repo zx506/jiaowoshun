@@ -290,8 +290,8 @@ function details(submit){
     <label for="nickname">昵称</label><input id="nickname" maxlength="20" required autocomplete="nickname" placeholder="怎么称呼你？" value="${esc(person.name)}">
     <label for="contact">微信号或手机号</label><input id="contact" maxlength="20" required autocomplete="off" autocapitalize="none" placeholder="填写微信号或 11 位手机号" value="${esc(person.contact)}">
     <div class="privacy">${icon('shield-check')}匹配后，同行者可见昵称和联系方式</div>
-    ${submit?`<p class="sub">发布后，昵称和联系方式将保存到账号。匹配后，允许定位即自动向${isDriver()?'所有匹配乘客':'匹配的车主'}共享位置，可随时停止。</p>`:''}
-    ${state.ride?'<p class="sub">行程结束后可以修改资料。退出登录会保留当前行程。</p>':`<button class="primary">${action}</button>`}
+    ${submit?`<p class="sub">发布后，昵称和联系方式将保存到账号。匹配成功且允许定位后，本设备会自动向${isDriver()?'所有匹配乘客':'匹配的车主'}共享位置，可随时停止。</p>`:''}
+    ${state.ride?`<p class="sub">行程结束后可以修改资料。退出登录会保留当前行程${state.canShareLocation?'，并停止本次行程的位置共享':''}。</p>`:`<button class="primary">${action}</button>`}
     ${submit?'':'<button type="button" class="text-action" id="logout">退出登录</button>'}`,async()=>{
     if(state.ride)return
     const data={name:$('nickname').value.trim(),contact:$('contact').value.trim()}
@@ -335,7 +335,8 @@ $('help').onclick=()=>modal('使用帮助',`
   <h3>如何匹配？</h3><p>行程方向一致、两边出发时间相差不超过 15 分钟，起点之间和终点之间各相距 800 米以内，且车上空座足够，即可自动配对。请联系对方确认上车位置和时间。</p>
   <h3>如何标记我的位置？</h3><p>${gpsIssue||'请允许浏览器和网站访问位置。'}点击地图右侧的定位按钮，无法自动定位时可以手动选点。选择「仅在地图显示」不会把位置发送给其他人。</p>
   <h3>怎么联系对方？</h3><p>匹配后，在对方的行程卡片上点「在线聊天」确认会合地点。车主与各组乘客单独聊天，每组保留最近 50 条消息，配对结束后删除。</p>
-  <h3>谁能看到我的位置？</h3><p>匹配后，允许定位的双方会自动共享位置。车主的位置对所有匹配乘客可见，乘客的位置仅车主可见。页面在前台时每 15 秒更新，最后的位置最多保留 5 分钟。点「停止共享」可清除位置并停止本次行程的共享。</p>
+  <h3>谁能看到我的位置？</h3><p>匹配后，只有发布行程的浏览器会在获得授权后自动共享位置。车主的位置对所有匹配乘客可见，乘客的位置仅车主可见。页面在前台时每 15 秒更新，最后的位置最多保留 5 分钟。</p>
+  <h3>其他设备也会共享吗？</h3><p>其他设备可以查看行程和聊天，不会自动上传位置。任一设备确认「停止共享」，或发布行程的浏览器退出登录，都会清除位置并停止本次行程的共享。</p>
   <h3>地图覆盖哪里？</h3><p>地图覆盖闵行校区周边，蓝色路线和用时为估算，虚线表示直线距离，仅供约定上下车点。</p>
   <h3>行程保留多久？</h3><p>未匹配的行程在出发 15 分钟后失效，已匹配的行程最迟在出发 2 小时后清除。在其他设备上用同一邮箱登录，即可查看当前行程。</p>
   <h3>出行提醒</h3><p>本站只验证校内邮箱，微信号和手机号由用户自行填写。上车前请自行核实对方身份及车辆信息。</p>
@@ -466,9 +467,11 @@ function showLocationStatus(){
   const {ride,peers}=state
   if(!peers.length)return
   const shared=ride.role==='driver'?'正在向匹配乘客共享位置':'正在向车主共享位置'
-  const label=ride.locationOff?'本次行程已停止共享位置':gpsIssue||locationIssue||(ride.location?shared:'正在获取你的位置…')
+  const label=ride.locationOff?'本次行程已停止共享位置':
+    !state.canShareLocation?(ride.location?'位置由发布行程的设备共享':'仅发布行程的设备可共享位置'):
+    gpsIssue||locationIssue||(ride.location?shared:'正在获取你的位置…')
   if($('location-status').textContent!==label)$('location-status').textContent=label
-  $('stop-location').hidden=!!ride.locationOff||(!ride.location&&!!(gpsIssue||locationIssue))
+  $('stop-location').hidden=!!ride.locationOff
 }
 function stopLocating(){
   clearInterval(locationTimer)
@@ -477,7 +480,7 @@ function stopLocating(){
 }
 function startLocating(){
   const {ride,peers}=state
-  if(!peers.length||ride.locationOff||document.hidden||gpsIssue||locationTimer)return
+  if(!peers.length||!state.canShareLocation||document.hidden||gpsIssue||locationTimer)return
   const driverId=ride.role==='driver'?ride.id:peers[0].id
   const timer=locationTimer=setInterval(update,15000)
   let pending=false
@@ -521,7 +524,7 @@ function sync(next){
   }
   const tripChanged=previous.ride?.id!==next.ride?.id
   const paired=next.peers.map(p=>p.id).join()!==previous.peers.map(p=>p.id).join()
-  if(tripChanged||paired||next.ride?.locationOff)stopLocating()
+  if(tripChanged||paired||!next.canShareLocation)stopLocating()
   if((tripChanged||paired)&&!$('pick').hidden)closePick()
   if(tripChanged){
     unread.clear()
