@@ -1,0 +1,37 @@
+name: Verify deployment
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  verify:
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' && github.repository == 'zx506/jiaowoshun'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Wait for the tested commit on jiaowoshun.cn
+        shell: bash
+        run: |
+          site=https://jiaowoshun.cn
+          for attempt in {1..30}; do
+            if [[ "$(curl -fsS --max-time 5 "$site/version.txt")" == "$SHA" ]]; then
+              curl -fsS --max-time 10 "$site/" -o /dev/null
+              curl -fsS --max-time 10 "$site/api/state" | jq -e '.counts | has("driver") and has("passenger")'
+              echo "Verified $SHA on $site"
+              exit 0
+            fi
+            latest=$(git ls-remote https://github.com/zx506/jiaowoshun.git refs/heads/main | cut -f1)
+            if [[ -n "$latest" && "$latest" != "$SHA" ]]; then
+              echo "Superseded by a newer push"
+              exit 0
+            fi
+            sleep 8
+          done
+          echo "::error::Timed out waiting for $SHA"
+          exit 1

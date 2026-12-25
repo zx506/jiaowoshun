@@ -2,7 +2,17 @@
 
 供交大北区博士生公寓与闵行校区周边同学小范围拼车使用。一个网页同时支持车主和乘客，行程由同一台服务端自动配对。
 
-## 启动
+## 发布到公网
+
+[交我顺](https://jiaowoshun.cn/) 已启用 HTTPS。提交改动后运行 `git push origin main` 即可发布。合并请求会运行测试，只有推送到 `main` 的版本才会部署。
+
+在 [GitHub Actions](https://github.com/zx506/jiaowoshun/actions) 查看进度。**CI** 检查前端语法、后端和部署逻辑。服务器每 90 秒检查一次，只拉取测试通过且仍是 `main` 最新提交的版本。**Verify deployment** 从公网核对[线上提交号](https://jiaowoshun.cn/version.txt)、首页和行程接口。
+
+切换版本时应用会短暂重启。本机健康检查失败会切回旧版代码，数据库 `/var/lib/jiaowoshun/rides.sqlite` 单独保留。若需重试同一提交，在 Actions 里重新运行 **CI**。排查时可在服务器查看 `sudo journalctl -u jiaowoshun-update.service -n 40`。
+
+更新器依赖公开仓库和公开的 Actions 记录。常规发布只替换 `server.mjs`、`package.json` 和 `public/`。修改 [更新脚本和定时器](deploy/) 后，需另行核验并安装到服务器的 `/opt/jiaowoshun/update.py` 和 `/etc/systemd/system/`。
+
+## 本地启动
 
 使用 Node.js 24.2 或以上版本。所需的前端库和地图已随项目提供，不需要安装依赖或申请地图密钥。在项目目录运行
 
