@@ -2,7 +2,8 @@ import {places, setRoute, pick, closePick, toggleFull, displayPeople, locate, in
 import {campusPlaces, searchPlaces, maxEndpointMeters} from './places.js'
 import {rideViews} from './ride-ui.js'
 import {setupBoard} from './board.js'
-import {readDraft, writeDraft} from './profile.js'
+import {genderLabel, readDraft, writeDraft} from './profile.js'
+import {accountViews} from './account.js'
 
 const $ = id=>document.getElementById(id)
 const dialog = document.querySelector('dialog')
@@ -50,8 +51,11 @@ function error(message){
 }
 document.querySelector('[data-close]').onclick=()=>dialog.close()
 dialog.addEventListener('close',()=>{
-  // 关闭后清空本趟车辆表单和个人行程列表，避免留在隐藏弹窗中。
-  if(!dialog.open&&($('plate')||$('history-list')))content.replaceChildren()
+  // 同时释放表单回调捕获的临时验证凭据。
+  if(!dialog.open){
+    content.replaceChildren()
+    $('dialogForm').onsubmit=null
+  }
 })
 dialog.onclick=e=>{
   if(e.target===dialog){
@@ -248,75 +252,20 @@ function summary(trip){
   return `<div class="mini-stops"><div><i></i>${esc(trip.from.name)}</div><div><i></i>${esc(trip.to.name)}</div></div>
     <div class="inline">${icon('clock-3')}${timeLabel(trip.departAt)}<span>·</span>${icon('users-round')}${trip.role==='driver'?'可载 ':''}${trip.seats} 人</div>`
 }
-let lastEmail='', resendAt=0
-function login(continueTo){
-  modal('校内邮箱登录',`<p>首次登录后，填写昵称和微信号或手机号即可注册。</p>
-    <label for="email">交大邮箱</label>
-    <input id="email" type="email" required maxlength="76" autocomplete="email" autocapitalize="none" placeholder="你的账号@sjtu.edu.cn" value="${esc(lastEmail)}">
-    <label for="code">邮箱验证码</label>
-    <div class="code-entry">
-      <input id="code" required inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="6 位验证码">
-      <button type="button" id="send-code" class="secondary">获取验证码</button>
-    </div>
-    <p id="mail-status" role="status" hidden>验证码已发送，5 分钟内有效。</p>
-    <button class="primary">验证并继续</button>
-    <div class="privacy">${icon('shield-check')}校内邮箱不会展示给同行者</div>`,async()=>{
-    const data={email:email.value,code:code.value}
-    if(await send('auth/verify',data)&&dialog.open&&code.isConnected){
-      clearTimeout(timer)
-      continueTo()
-    }
-  })
-  const email=$('email'), code=$('code'), button=$('send-code')
-  let timer
-  function countdown(){
-    clearTimeout(timer)
-    const seconds=Math.ceil((resendAt-Date.now())/1000)
-    button.disabled=seconds>0&&email.value.trim().toLowerCase()===lastEmail
-    button.textContent=button.disabled?seconds+' 秒后重发':'获取验证码'
-    if(button.disabled)timer=setTimeout(countdown,1000)
-  }
-  countdown()
-  dialog.addEventListener('close',()=>clearTimeout(timer),{once:true})
-  email.oninput=()=>{
-    $('mail-status').hidden=true
-    code.value=''
-    countdown()
-  }
-  button.onclick=async()=>{
-    if(busy||!email.reportValidity())return
-    email.readOnly=button.disabled=true
-    button.textContent='发送中…'
-    $('mail-status').hidden=true
-    const sent=await send('auth/code',{email:email.value})
-    email.readOnly=false
-    if(sent){
-      lastEmail=email.value.trim().toLowerCase()
-      resendAt=Date.now()+minute
-      if(dialog.open&&button.isConnected){
-        $('mail-status').hidden=false
-        code.value=''
-        code.focus()
-      }
-    }
-    if(button.isConnected&&dialog.open)countdown()
-  }
-}
-function details(submit){
-  if(!state.user)return login(()=>details(submit))
-  const {email,contact}=state.user
-  const needsVehicle=submit&&isDriver()
-  const pending=!state.ride&&readDraft(email)
-  const person=pending||state.user
-  const title=submit?'确认行程':contact?'我的资料':'完善资料'
-  let action=contact?'保存资料':'完成注册'
-  if(submit)action=contact?(isDriver()?'确认发布行程':'确认发布约车'):'完成注册并发布'
-  if(submit&&target)action=isDriver()?'发布并邀请乘客':'发布并申请同行'
-  modal(title,`<p class="account-email">${icon('shield-check')}${esc(email)}</p>
-    ${submit?summary(draft):''}
+const {login, center, requirePassword, contactFields, rememberContact}=accountViews({
+  $, icon, esc, state:()=>state, modal, dialog, send, error, busy:()=>busy
+})
+
+function confirmTrip(){
+  if(state.ride)return $('trips').click()
+  const {email}=state.user
+  const needsVehicle=isDriver()
+  const action=target?(needsVehicle?'发布并邀请乘客':'发布并申请同行'):(needsVehicle?'确认发布行程':'确认发布约车')
+  const pending=readDraft(email)
+  modal('确认行程',`<p class="account-email">${icon('shield-check')}${esc(email)}</p>
+    ${summary(draft)}
     ${pending?'<p>已恢复上次未保存的输入。</p>':''}
-    <label for="nickname">昵称</label><input id="nickname" maxlength="20" required autocomplete="nickname" placeholder="怎么称呼你？" value="${esc(person.name)}">
-    <label for="contact">微信号或手机号</label><input id="contact" maxlength="20" required autocomplete="off" autocapitalize="none" placeholder="填写微信号或 11 位手机号" value="${esc(person.contact)}">
+    ${contactFields(pending||state.user)}
     ${needsVehicle?`<div class="vehicle-fields">
       <div><label for="plate">车牌号</label>
         <input id="plate" required maxlength="16" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="沪A12345"></div>
@@ -325,41 +274,26 @@ function details(submit){
         <datalist id="colors">${['白色','黑色','灰色','银色','蓝色','红色','绿色','棕色','金色','黄色','紫色','橙色'].map(c=>'<option value="'+c+'"></option>').join('')}</datalist></div>
     </div>`:''}
     <div class="privacy">${icon('shield-check')}${needsVehicle?'车牌和颜色只向本趟已确认的乘客展示':'双方确认后，同行者可见昵称和联系方式'}</div>
-    ${submit?`<p class="sub">${needsVehicle?'发车摘要在发车大厅可见，同学可直接上车，也可以在约车界面发布需求后互相申请。':'行程发布后，可从顺路推荐寻找车主或等待车主邀请。'}昵称和联系方式存入账号${needsVehicle?'，确认同行后可互相查看':''}。确认同行或上车后，本设备如已获定位授权，会立即向${isDriver()?'已确认的乘客':'车主'}共享位置。预约行程也一样，可随时停止。</p>`:''}
-    ${state.ride?`<p class="sub">行程结束后可以修改资料。退出登录会保留当前行程${state.canShareLocation?'，并停止本次行程的位置共享':''}。</p>`:`<button class="primary">${action}</button>`}
-    ${submit?'':'<button type="button" class="text-action" id="logout">退出登录</button>'}`,async()=>{
+    <p class="sub">${needsVehicle?'发车摘要在发车大厅可见，同学可直接上车，也可以在约车界面发布需求后互相申请。':'行程发布后，可从顺路推荐寻找车主或等待车主邀请。'}昵称和联系方式存入账号。确认同行或上车后，本设备如已获定位授权，会立即向${needsVehicle?'已确认的乘客':'车主'}共享位置。预约行程也一样，可随时停止。</p>
+    <button class="primary">${action}</button>`,async()=>{
     if(state.ride)return
     const data={name:$('nickname').value.trim(),contact:$('contact').value.trim()}
     if(!data.name||!data.contact)return error('请填写昵称和联系方式。')
-    if(submit){
-      if(needsVehicle)data.vehicle={plate:$('plate').value.trim(),color:$('car-color').value.trim()}
-      await send('rides',{...draft,...data,targetId:target?.item.id,departAt:draft.departAt||Date.now()})
-    }else if(await send('profile',data)){
-      dialog.close()
-      toast(contact?'资料已保存':'注册成功')
-    }
+    if(needsVehicle)data.vehicle={plate:$('plate').value.trim(),color:$('car-color').value.trim()}
+    await send('rides',{...draft,...data,targetId:target?.item.id,departAt:draft.departAt||Date.now()})
   })
-  if($('logout'))$('logout').onclick=()=>send('auth/logout',{})
-  if(state.ride){
-    $('nickname').readOnly=$('contact').readOnly=true
-    return
-  }
-  $('nickname').oninput=$('contact').oninput=()=>{
-    writeDraft(email,{name:$('nickname').value,contact:$('contact').value})
-  }
-  dialog.addEventListener('close',()=>writeDraft(email,null),{once:true})
+  rememberContact(email)
 }
 $('publish').onclick=()=>{
   if(draft.from.lat===draft.to.lat&&draft.from.lng===draft.to.lng)return toast('出发地和目的地不能相同，请重新选点。')
   if(draft.departAt&&draft.departAt<Date.now()-minute)return toast('出发时间已过，请重新选择。')
-  details(true)
+  requirePassword(confirmTrip)
 }
-$('profile').onclick=()=>details(false)
+$('profile').onclick=()=>center()
 $('trips').onclick=function trips(){
   if(!$('pick').hidden)closePick()
   toggleFull(false)
   if(!state.user)return login(trips)
-  if(!state.user.contact)return details(false)
   const {ride}=state
   modal('我的行程',`
     <section class="current-trip">
@@ -405,9 +339,10 @@ $('trips').onclick=function trips(){
   loadHistory()
 }
 $('help').onclick=()=>modal('使用帮助',`
-  <h3>如何登录？</h3><p>用 @sjtu.edu.cn 邮箱接收验证码。首次登录需手动填写昵称和微信号或手机号。点击右上角头像可修改资料或退出登录。</p>
+  <h3>如何登录？</h3><p>用 @sjtu.edu.cn 邮箱和交我顺密码登录。注册时先验证邮箱，再设置密码并填写昵称和联系方式。以前用验证码登录的同学，请点「老用户首次设密」，用原邮箱验证后即可保留资料和行程。忘记密码可通过邮箱重置。</p>
+  <h3>怎样修改资料？</h3><p>点右上角头像进入个人中心，可查看行程、设置或修改密码、退出登录。没有进行中的行程时可编辑资料。性别默认不透露，填写后只在会合并确认上车后向对应的车主或乘客展示。</p>
   <h3>如何顺路同行？</h3><p>选择乘客或车主，确认上车点、目的地、出发时间和人数。车主还需填写本次车牌号和车身颜色。双方确认后，乘客可在行程面板或「我的行程」查看车辆信息。</p>
-  <h3>如何找到同行者？</h3><p>在「发车大厅」里乘客只能看到车主发车并可直接点「上车」。退出大厅回到约车界面后，乘客也可以选择「我是乘客」发布找车行程；同向、出发时间相差不超过 15 分钟、起终点各相距不超过 ${maxEndpointMeters} 米且空座充足时，双方会收到顺路推荐并可互相申请（10 分钟未处理或停止接单时失效）。</p>
+  <h3>如何找到同行者？</h3><p>在「发车大厅」里乘客只能看到车主发车并可直接点「上车」。退出大厅回到约车界面后，乘客也可以选择「我是乘客」发布找车行程。同向、出发时间相差不超过 15 分钟、起终点各相距不超过 ${maxEndpointMeters} 米且空座充足时，双方会收到顺路推荐并可互相申请（10 分钟未处理或停止接单时失效）。</p>
   <h3>如何上车？</h3><p>车主计划出发前 10 分钟起，到达约定地点后点「我已到达上车点」。车主到达后，乘客或车主可逐组确认上车。所有人上车后由车主确认出发，不再接受新乘客。到站后乘客可分组完成，车主可结束整车行程。</p>
   <h3>怎样分享？</h3><p>车主在行程里点「分享微信群」，复制文案或链接。打开链接需登录校内邮箱，上车前可查看地点摘要、发车时间和余座，登录后可直接上车。</p>
   <h3>如何标记我的位置？</h3><p>${gpsIssue||'请允许浏览器和网站访问位置。'}点击地图右侧的定位按钮，无法自动定位时可以手动选点。选择「仅在地图显示」不会把位置发送给其他人。</p>
@@ -428,9 +363,9 @@ function openBoard(){
 $('board').onclick=openBoard
 $('open-board').onclick=openBoard
 function joinShuttle(item){
-  if(!state.user)return login(()=>joinShuttle(item))
+  if(!state.user||state.user.needsPassword)return requirePassword(()=>joinShuttle(item))
   if(!item || item.reason)return
-  const {email,contact}=state.user
+  const {email}=state.user
   const pending=!state.ride&&readDraft(email)
   const person=pending||state.user
   const maxSeats=Math.min(4,item.seats)
@@ -440,11 +375,10 @@ function joinShuttle(item){
     <div class="choice-row join-seats" id="join-seats" style="--cols:${maxSeats}">${Array.from({length:maxSeats},(_,i)=>`<button type="button" aria-pressed="${i===0}" data-n="${i+1}">${i+1} 人</button>`).join('')}</div>
     <label for="join-note">备注（选填）</label>
     <textarea id="join-note" rows="2" maxlength="120" placeholder="例如：在南门外等，带一件行李"></textarea>
-    <label for="nickname">昵称</label><input id="nickname" maxlength="20" required autocomplete="nickname" placeholder="怎么称呼你？" value="${esc(person.name)}">
-    <label for="contact">微信号或手机号</label><input id="contact" maxlength="20" required autocomplete="off" autocapitalize="none" placeholder="填写微信号或 11 位手机号" value="${esc(person.contact)}">
+    ${contactFields(person)}
     <div class="privacy">${icon('shield-check')}上车后将跟随车主行程，双方可私聊并查看联系方式</div>
     <p class="sub">确认上车后即可查看车牌和颜色。已获定位授权的本设备会立即向车主共享位置，预约车次也一样，可随时停止。</p>
-    <button class="primary">${contact?'确认上车':'完成注册并上车'}</button>`,async()=>{
+    <button class="primary">确认上车</button>`,async()=>{
       const data={
         driverId:item.id,
         seats,
@@ -463,10 +397,7 @@ function joinShuttle(item){
     seats=Number(b.dataset.n)
     for(const option of content.querySelectorAll('#join-seats [data-n]'))option.setAttribute('aria-pressed',option===b)
   }
-  $('nickname').oninput=$('contact').oninput=()=>{
-    writeDraft(email,{name:$('nickname').value,contact:$('contact').value})
-  }
-  dialog.addEventListener('close',()=>writeDraft(email,null),{once:true})
+  rememberContact(email)
 }
 let target=null
 function resetTarget(restore=true) {
@@ -629,7 +560,7 @@ function renderOngoing(){
       <button id="stop-location">停止共享</button>
     </div>`:''}
     ${peers.map((peer,i)=>`<div class="person-info">
-      <div class="row"><strong id="name-${peer.id}">${esc(peer.name)}</strong>
+      <div class="row"><strong id="name-${peer.id}">${esc(peer.name)}${genderLabel(peer.gender)?`<span class="peer-gender">${genderLabel(peer.gender)}</span>`:''}</strong>
         <button data-chat="${i}" aria-labelledby="chat-${peer.id} name-${peer.id}">${icon('message-square-text')}<span id="chat-${peer.id}">${unread.has(peer.id)?'新消息':'在线聊天'}</span></button>
       </div>
       <p class="sub">${timeLabel(peer.departAt)} · ${driver?peer.seats+' 人':'车主'}<br>${esc(peer.from.name)} → ${esc(peer.to.name)}</p>
@@ -726,7 +657,7 @@ function startLocating(){
   update()
 }
 function flowKey(s){
-  return JSON.stringify([s.ride?.phase,s.peers.map(p=>p.phase),s.share,s.arrivalReady,s.requests,s.suggestions])
+  return JSON.stringify([s.ride?.phase,s.peers.map(p=>[p.phase,p.gender]),s.share,s.arrivalReady,s.remainingSeats,s.requests,s.suggestions])
 }
 function sync(next){
   const previous=state
@@ -740,8 +671,9 @@ function sync(next){
   if(!previous.user&&next.user){
     $('profile').querySelector('span').hidden=true
     $('profile').querySelector('img').hidden=false
-    $('profile').setAttribute('aria-label','我的资料')
-    if(!busy&&dialog.open&&$('email'))dialog.close()
+    $('profile').setAttribute('aria-label','个人中心')
+    if(next.user.needsPassword)toast('请在个人中心设置登录密码，原有资料和行程已保留')
+    if(!busy&&dialog.open&&($('email')||$('password')))dialog.close()
   }
   const tripChanged=previous.ride?.id!==next.ride?.id
   const paired=next.peers.map(p=>p.id).join()!==previous.peers.map(p=>p.id).join()
@@ -749,7 +681,7 @@ function sync(next){
   if((tripChanged||paired)&&!$('pick').hidden)closePick()
   if(tripChanged){
     unread.clear()
-    if(dialog.open&&!$('email'))dialog.close()
+    if(dialog.open&&!$('email')&&!$('password'))dialog.close()
     resetTarget(false)
     $('book').hidden=!!next.ride
     $('ongoing').hidden=!next.ride
@@ -817,8 +749,9 @@ async function send(action,data){
   if(button)button.disabled=true
   try{
     const next=await request(action,data)
-    if(action==='auth/verify'||action==='auth/logout')sessions?.postMessage('changed')
-    if(action!=='auth/code')sync(next)
+    if(['auth/code','auth/verify','auth/reset'].includes(action))return next
+    if(action.startsWith('auth/'))sessions?.postMessage('changed')
+    sync(next)
     return true
   }catch(e){
     if(e.status===401||e.status===409)setTimeout(refresh,0)

@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { hash } from 'node:crypto'
 
 const tmp = mkdtempSync(join(tmpdir(), 'jiaowoshun-test-'))
 after(() => rmSync(tmp, { recursive: true, force: true }))
@@ -25,15 +26,23 @@ mock.method(globalThis, 'fetch', async (url, options) => {
   if (to[0] === 'failed@sjtu.edu.cn') return Response.json({}, { status: 500 })
   return Response.json({ id: 'test' })
 })
+// 从 V1.3 的账号和会话表启动，覆盖真实的 ALTER TABLE 升级路径。
+const legacyEmail = 'legacy@sjtu.edu.cn'
+const oldToken = 'a'.repeat(64)
+const seed = new DatabaseSync(process.env.DB_PATH)
+seed.exec(`CREATE TABLE accounts(id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL, contact TEXT NOT NULL);
+  CREATE TABLE sessions(digest TEXT PRIMARY KEY, email TEXT NOT NULL, expiresAt INTEGER NOT NULL);`)
+seed.prepare('INSERT INTO accounts VALUES (?, ?, ?, ?)').run(73, legacyEmail, '老同学', 'legacy_1')
+seed.prepare('INSERT INTO sessions VALUES (?, ?, ?)').run(hash('sha256', oldToken), legacyEmail, Date.now()+86400000)
+seed.prepare('INSERT INTO sessions VALUES (?, ?, ?)').run(hash('sha256', 'b'.repeat(64)), 'unfinished@sjtu.edu.cn', Date.now()+86400000)
+seed.close()
 const { server } = await import('../server.mjs')
 const { origin, http, close } = await testTransport(server, fetchHTTP)
 after(close)
 
 // 模拟代理传入的独立设备地址，避免不同用例共用一个小时的发信额度。
 let deviceId = 0
-function device(ip = '192.0.2.' + ++deviceId) {
-  let cookie = ''
-  let account = ''
+function device(ip = '192.0.2.' + ++deviceId, cookie = '', account = '') {
   let rideId
   return async (route = 'state', data = {}, expected = 200, email = account) => {
     const post = route !== 'state'
@@ -48,9 +57,11 @@ function device(ip = '192.0.2.' + ++deviceId) {
     if (res.status !== 200) assert.ok(output.error)
     if ('ride' in output) rideId = output.ride?.id
     const header = res.headers.get('set-cookie')
-    if (expected === 200 && route === 'auth/verify') {
+    if (route === 'auth/verify') assert.equal(header, null)
+    if (header && route !== 'auth/logout') {
       assert.match(header, /HttpOnly/)
       assert.match(header, /SameSite=Strict/)
+      assert.match(header, /Max-Age=2592000/)
       account = output.user.email
       cookie = header.split(';')[0]
     }
@@ -61,10 +72,16 @@ function device(ip = '192.0.2.' + ++deviceId) {
 }
 
 let nextId = 0
+const password = 'campus rider example'
+const initial = { name: '同学', contact: 'test_01', password }
+async function verify(d, email, purpose = 'setup') {
+  await d('auth/code', { email, purpose })
+  return d('auth/verify', { email, purpose, code: inbox.get(email) })
+}
 async function login(email = `user${++nextId}@sjtu.edu.cn`) {
   const d = device()
-  await d('auth/code', { email })
-  const state = await d('auth/verify', { email, code: inbox.get(email) })
+  const state = inbox.has(email) ? await d('auth/login', { email, password })
+    : await d('auth/setup', { email, ...initial, ticket: (await verify(d, email)).ticket })
   assert.equal(state.user.email, email)
   return d
 }
@@ -75,6 +92,10 @@ const to = { name: '校门', lat: 31.04, lng: 121.42 }
 function trip(role, changes) {
   const vehicle = role === 'driver' ? {plate:'沪A12345',color:'白色'} : undefined
   return { role, from, to, departAt: Date.now(), seats: 1, name: '同学', contact: 'wx_test', vehicle, ...changes }
+}
+
+function joinData(driverId) {
+  return { driverId, seats: 1, name: '乘客', contact: 'wx_pax1' }
 }
 
 test('访客只能查看行程统计，非校内邮箱和发信失败都不能登录', async () => {
@@ -93,6 +114,38 @@ test('访客只能查看行程统计，非校内邮箱和发信失败都不能�
   await d('auth/code', { email }, 502)
   assert.ok(inbox.has(email))
   await d('auth/verify', { email, code: inbox.get(email) }, 400)
+})
+
+test('旧账号用原邮箱补设密码，保留编号、资料、历史行程和本机进行中的行程', async () => {
+  const db = new DatabaseSync(process.env.DB_PATH)
+  const d = device(undefined, 'jws_session=' + oldToken, legacyEmail)
+  try {
+    const account = { email: legacyEmail, name: '老同学', contact: 'legacy_1', gender: null }
+    assert.deepEqual((await d()).user, { ...account, needsPassword: true })
+    for (const role of ['driver', 'passenger']) await d('rides', trip(role), 403)
+    await d('join', joinData(1), 403)
+    const other = await login()
+    const otherId = db.prepare('SELECT id FROM accounts WHERE email=?').get((await other()).user.email).id
+    db.prepare('INSERT INTO ride_history VALUES (?, ?, ?, ?, ?, ?)').run(-2,-1,73,otherId,1,Date.now())
+    const oldRide = db.prepare('INSERT INTO flow_rides(owner, trip, shareKey) VALUES (?, ?, ?)')
+      .run(73, JSON.stringify(trip('driver',{name:account.name, contact:account.contact})), 'a'.repeat(32)).lastInsertRowid
+    db.prepare('INSERT INTO flow_sources VALUES (?, ?)').run(oldRide, hash('sha256', oldToken))
+    const history = await d('history')
+    assert.equal(history.items.length, 1)
+    await d('auth/code', {email: 'else@sjtu.edu.cn'}, 409)
+    const { mode, ticket } = await verify(d, legacyEmail)
+    assert.equal(mode, 'upgrade')
+    await d('auth/setup', { email: legacyEmail, password }, 400)
+    const result = await d('auth/setup', { email: legacyEmail, ticket, password, name: '不能覆盖', gender: 'male' })
+    assert.deepEqual(result.user, { ...account, needsPassword: false })
+    assert.equal(result.ride.id, oldRide)
+    assert.equal(result.ride.locationOff, false)
+    assert.equal(db.prepare('SELECT id FROM accounts WHERE email=?').get(legacyEmail).id, 73)
+    const otherDevice = await device()('auth/login', { email: legacyEmail, password })
+    assert.deepEqual(otherDevice.ride, result.ride)
+    assert.deepEqual(await d('history'), history)
+    await d('cancel')
+  } finally { db.close() }
 })
 
 test('验证码绑定规范化邮箱，限频、限次、过期且只能使用一次', async t => {
@@ -114,8 +167,210 @@ test('验证码绑定规范化邮箱，限频、限次、过期且只能使用�
   await d('auth/code', { email })
   const latest = { email, code: inbox.get(email) }
   await d('auth/verify', { ...latest, email: 'other@sjtu.edu.cn' }, 400)
-  assert.deepEqual((await d('auth/verify', latest)).user, { email, name: '', contact: '' })
+  const result2 = await d('auth/verify', latest)
+  assert.equal(result2.mode, 'register')
+  assert.ok(result2.ticket)
+  assert.equal((await d()).user, null)
   await device()('auth/verify', latest, 400)
+})
+
+test('注册验证只签发限时凭据，设密码和资料后才可登录，重复提交不会创建第二个账号', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const email = 'register@sjtu.edu.cn'
+  const d = device()
+  await d('auth/setup', { email, ...initial }, 400)
+  const { ticket } = await verify(d, email)
+  await d('profile', initial, 401)
+  await d('board', {}, 401)
+  const input = { email, ticket, ...initial, gender: 'female' }
+  for (const invalid of [{email:'wrong@sjtu.edu.cn'},{password:''},{password:'short'},
+    {password:' '.repeat(15)},{password:'x'.repeat(129)},{contact:'bad'},{gender:'unknown'}]) {
+    await d('auth/setup', {...input, ...invalid}, 400)
+  }
+  await d('auth/reset', input, 400)
+  const state = await d('auth/setup', input)
+  assert.deepEqual(state.user, {email, name:initial.name, contact:initial.contact, gender:'female', needsPassword:false})
+  assert.doesNotMatch(JSON.stringify(state), /passwordHash|campus rider example|scrypt|ticket/)
+  await device()('auth/setup', input, 400)
+  await d('profile', {...initial, gender:'invalid'}, 400)
+  assert.equal((await d('profile', {...initial, gender:null})).user.gender, null)
+  await d('auth/logout')
+  const signedIn = await d('auth/login', { email:email.toUpperCase(), password })
+  assert.equal(signedIn.user.email,email)
+  const db = new DatabaseSync(process.env.DB_PATH)
+  try {
+    const saved = db.prepare('SELECT passwordHash FROM accounts WHERE email=?').get(email).passwordHash
+    assert.match(saved, /^scrypt/)
+    assert.ok(!saved.includes(password))
+  } finally { db.close() }
+  t.mock.timers.tick(minute)
+  const second = device()
+  await second('auth/code', {email})
+  await second('auth/verify', {email, code:inbox.get(email)}, 409)
+  assert.equal((await second()).user,null)
+  const expired = 'expired@sjtu.edu.cn'
+  const stale = await verify(second, expired)
+  t.mock.timers.tick(10 * minute)
+  await second('auth/setup', {email:expired,...initial,ticket:stale.ticket}, 400)
+})
+
+test('旧版未完成注册的会话不能建档或在注册后复活，同一凭据并发提交只生效一次', async () => {
+  const email = 'unfinished@sjtu.edu.cn'
+  const stale = device(undefined,'jws_session='+'b'.repeat(64),email)
+  assert.equal((await stale()).user,null)
+  await stale('profile', initial, 401)
+  const {ticket} = await verify(device(),email)
+  const outputs = await Promise.all(['甲','乙'].map(name =>
+    device()('auth/setup',{...initial,name,email,ticket},[200,400])))
+  assert.equal(outputs.filter(result=>result.user).length,1)
+  assert.equal((await stale()).user,null)
+  const signed = await device()('auth/login',{email,password})
+  assert.equal(signed.user.name, outputs.find(result=>result.user).user.name)
+})
+
+test('数据库重复启动不清除账号、盐值或当前会话，验证码和设密凭据不跨进程', async () => {
+  const email = 'restart@sjtu.edu.cn'
+  const d = await login(email)
+  await d('profile',{...initial,gender:'female'})
+  const fresh = 'notfinished@sjtu.edu.cn'
+  const {ticket} = await verify(device(),fresh)
+  const second = await import('../server.mjs?restart')
+  const reopened = await testTransport(second.server,fetchHTTP)
+  try {
+    const post = async (path,data) => reopened.http(reopened.origin+'/api/auth/'+path,{
+      method:'POST',headers:{origin:reopened.origin,'Content-Type':'application/json'},body:JSON.stringify(data)
+    })
+    assert.equal((await post('setup',{...initial,email:fresh,ticket})).status,400)
+    const result = await post('login',{email,password})
+    assert.equal(result.status,200)
+    assert.deepEqual((await result.json()).user,(await d()).user)
+    const db = new DatabaseSync(process.env.DB_PATH)
+    try {
+      const hashes = db.prepare('SELECT passwordHash FROM accounts WHERE passwordHash IS NOT NULL').all()
+      assert.equal(new Set(hashes.map(row=>row.passwordHash)).size,hashes.length)
+    } finally { db.close() }
+  } finally { reopened.close() }
+})
+
+test('密码错误统一提示，跨设备限次，到期恢复，密码登录不依赖发信', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const email = 'attempts@sjtu.edu.cn'
+  await login(email)
+  const missing = await device()('auth/login', { email:'nobody@sjtu.edu.cn', password }, 401)
+  for (let i=0;i<5;i++) {
+    const failure = await device()('auth/login', {email,password:'wrong password!'}, 401)
+    assert.deepEqual(failure, missing)
+  }
+  await device()('auth/login', {email,password}, 429)
+  t.mock.timers.tick(15 * minute)
+  delete process.env.RESEND_API_KEY
+  try {
+    assert.equal((await device()('auth/login', {email,password})).user.email,email)
+  } finally { process.env.RESEND_API_KEY = 'test-key' }
+})
+
+test('改密需要当前密码并撤销其他会话，找回密码区分验证码用途并撤销全部会话', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const email = 'recover@sjtu.edu.cn'
+  const d = await login(email), other = await login(email)
+  const ride = await d('rides', trip('driver'))
+  const next = 'replacement password'
+  const change = {currentPassword:password, password:next}
+  await d('auth/change', {...change,currentPassword:'invalid'},401)
+  await d('auth/change', change,409,'different@sjtu.edu.cn')
+  t.mock.timers.tick(minute)
+  const reset = device()
+  const oldTicket = await verify(reset,email,'reset')
+  await d('auth/change', change)
+  assert.equal((await other()).user,null)
+  assert.equal((await d()).ride.locationOff,false)
+  await reset('auth/reset', {email,password,ticket:oldTicket.ticket},400)
+  await reset('auth/login', {email,password},401)
+  const laptop = device()
+  await laptop('auth/login', {email,password:next})
+  t.mock.timers.tick(minute)
+  await reset('auth/code', {email,purpose:'reset'})
+  const code = inbox.get(email)
+  await reset('auth/verify',{email,code,purpose:'setup'},400)
+  const {mode,ticket} = await reset('auth/verify',{email,code,purpose:'reset'})
+  assert.equal(mode,'reset')
+  await reset('auth/setup',{email,ticket,...initial},400)
+  await reset('auth/reset',{email,ticket,password})
+  await reset('auth/reset',{email,ticket,password:next},400)
+  for (const client of [d, laptop, reset]) assert.equal((await client()).user,null)
+  await reset('auth/login',{email,password:next},401)
+  const recovered = await reset('auth/login',{email,password})
+  assert.equal(recovered.ride.id,ride.ride.id)
+  assert.equal(recovered.ride.locationOff,true)
+  await reset('cancel')
+})
+
+test('性别仅在该组确认实际上车后双向可见，不进入大厅、分享、行程存档或其他组', async () => {
+  const [driver, a, b] = await Promise.all([login(),login(),login()])
+  await driver('profile',{...initial,gender:'male'})
+  await a('profile',{...initial,gender:'female'})
+  const car = await driver('rides',trip('driver',{seats:3}))
+  const first = await a('join',joinData(car.ride.id))
+  await b('join',joinData(car.ride.id))
+  const privateOnly = item => assert.doesNotMatch(JSON.stringify(item), /gender|male|female|passwordHash/)
+  privateOnly(await b('board'))
+  privateOnly(await b('board',{key:car.share.key}))
+  privateOnly(car.share)
+  privateOnly(first.peers)
+  privateOnly((await driver('arrive')).peers)
+  await driver('boarded',{peerId:first.ride.id})
+  const peers = (await driver()).peers
+  assert.equal(peers[0].gender,'female')
+  privateOnly(peers[1])
+  assert.equal((await a()).peers[0].gender,'male')
+  privateOnly((await b()).peers)
+  await b('boarded')
+  privateOnly((await driver()).peers[1])
+  assert.equal((await b()).peers.length,1)
+  assert.equal((await b()).peers[0].gender,'male')
+  await driver('depart')
+  await a('complete')
+  privateOnly((await driver()).peers)
+  privateOnly(await a('history'))
+  await driver('complete')
+  privateOnly(await driver('history'))
+  assert.equal((await a()).user.gender,'female')
+})
+
+test('双身份发布时推荐、申请和接受都不展示性别，解除后换车需重新确认上车', async () => {
+  const [driver, other, passenger] = await Promise.all([login(), login(), login()])
+  await driver('profile', { name: '车主', contact: 'wx_driver', gender: 'male' })
+  await passenger('profile', { name: '乘客', contact: 'wx_rider', gender: 'female' })
+  const { ride } = await passenger('rides', trip('passenger'))
+  const car = await driver('rides', trip('driver'))
+  const hidden = items => assert.doesNotMatch(JSON.stringify(items), /gender|passwordHash|@sjtu\.edu\.cn/)
+  assert.equal(car.suggestions[0].id, ride.id)
+  hidden(car.suggestions)
+  hidden((await passenger()).suggestions)
+  const invitation = await driver('request', { peerId: ride.id })
+  hidden(invitation.requests)
+  const incoming = (await passenger()).requests
+  hidden(incoming)
+  const accepted = await passenger('respond', { requestId: incoming[0].id, decision: 'accept' })
+  assert.equal(accepted.peers[0].id, car.ride.id)
+  hidden(accepted.peers)
+  hidden((await driver()).peers)
+  await driver('arrive')
+  assert.equal((await passenger('boarded')).peers[0].gender, 'male')
+  assert.equal((await driver()).peers[0].gender, 'female')
+  await driver('unpair', { peerId: ride.id })
+  assert.deepEqual((await passenger()).peers, [])
+  const next = await other('rides', trip('driver'))
+  const rematched = await confirm(other, passenger)
+  assert.equal(rematched.peers[0].phase, 'open')
+  hidden(rematched.peers)
+  await other('arrive')
+  assert.equal((await other('boarded', { peerId: ride.id })).peers[0].gender, 'female')
+  assert.equal((await passenger()).peers[0].id, next.ride.id)
+  hidden((await passenger()).peers)
+  await passenger('cancel')
+  await driver('cancel')
+  await other('cancel')
 })
 
 test('同一邮箱每小时最多发送五封邮件，到期后恢复', async t => {
@@ -143,7 +398,7 @@ test('资料和行程跨设备同步，退出仅撤销当前会话，过期后�
   await d('profile', profile)
   t.mock.timers.tick(minute)
   const other = await login(email)
-  assert.deepEqual((await other()).user, { email, ...profile })
+  assert.deepEqual((await other()).user, { email, ...profile, gender: null, needsPassword: false })
   const { ride } = await d('rides', trip('driver'))
   assert.deepEqual((await other()).ride, ride)
   await other('rides', trip('passenger'), 409)

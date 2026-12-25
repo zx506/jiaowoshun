@@ -106,7 +106,8 @@ export function rideViews(icon, esc, timeLabel) {
       next = '<button class="primary" id="complete">完成行程</button>'
     } else if (!booked) {
       title = state.requests.some(r=>!r.outgoing) ? '有人想和你同行' : driving ? '等顺路的同学' : '等顺路的车主'
-      hint = state.share ? '申请不占座，双方确认后才能联系。' : '已停止接受申请，可取消后重新发布。'
+      // 只有车主有分享链接，乘客没有链接也能发起申请或接受邀请。
+      hint = driving && !state.share ? '已停止接受申请，可取消后重新发布。' : '申请不占座，双方确认后才能联系。'
     } else {
       title = driving ? (inCar?'乘客已全部上车':'已确认 '+peers.length+' 组乘客')
         : inCar ? '已上车，等待出发' : arrived ? '车主已到达' : '已找到顺路车主'

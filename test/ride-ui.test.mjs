@@ -40,8 +40,8 @@ test('分享文案使用固定北京时间，不包含备注、账号、联系�
 
 test('找车信息在当前行程展示，不混入历史、分享和发车大厅，兼容未填写车辆的旧行程', () => {
   const views = rideViews(String, String, String)
-  const car = {...driver,vehicle:{plate:'沪AD12345',color:'湖蓝色'}}
-  const fields = /沪AD12345|湖蓝色/
+  const car = {...driver,gender:'female',vehicle:{plate:'沪AD12345',color:'湖蓝色'}}
+  const fields = /沪AD12345|湖蓝色|female|女/
   assert.doesNotMatch(views.routeRow(car,''),fields)
   assert.doesNotMatch(shareText(car,'link'),fields)
   assert.doesNotMatch(views.historyRow({...car,completedAt:now}),fields)
@@ -59,6 +59,17 @@ test('发车大厅卡片显示主动上车按钮、我的发车和不可上车�
   assert.match(boardingAction({...driver, own: true, reason: '我的发车'}), /我的发车/)
   assert.doesNotMatch(boardingAction({...driver, reason: '已有行程'}), /data-join/)
   assert.match(boardingAction({...driver, reason: '已满座'}), /已满座/)
+})
+
+test('乘客没有车主分享链接，发布、发出申请和收到邀请时都能继续匹配', () => {
+  const {journey} = rideViews(String, String, String)
+  const state = {ride:rider, peers:[], share:null}
+  for (const requests of [[], [{outgoing:true}], [{outgoing:false}]]) {
+    const {phase,hint} = journey({...state,requests})
+    assert.equal(phase,requests.length?'待确认':'已发布')
+    assert.match(hint,/申请不占座/)
+    assert.doesNotMatch(hint,/已停止|重新发布/)
+  }
 })
 
 test('预约已可共享位置时，报到按钮仍按到达时间开放', () => {

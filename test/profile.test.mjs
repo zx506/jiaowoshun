@@ -1,8 +1,23 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { readDraft, writeDraft } from '../public/profile.js'
+import { readDraft, writeDraft, passwordError, genderLabel } from '../public/profile.js'
 
 const email='student@sjtu.edu.cn'
+
+test('新密码确认支持中文和空格，不接受过短、过长、纯空格或两次不一致的值', () => {
+  const value = '欢迎来到交我顺 一起出发吧'
+  assert.equal(passwordError(value,value),'')
+  assert.match(passwordError(value,value+' '),/不一致/)
+  for (const invalid of ['short',' '.repeat(12),'🚗'.repeat(11),'a'.repeat(129)]) {
+    assert.ok(passwordError(invalid,invalid))
+  }
+})
+
+test('仅显示服务器提供的已确认同行性别，未填写时不展示标签', () => {
+  assert.equal(genderLabel('male'),'男')
+  assert.equal(genderLabel('female'),'女')
+  for (const item of [null,undefined,'', '<unknown>', 'constructor']) assert.equal(genderLabel(item),'')
+})
 
 test('仅同一账号可恢复本页未保存的昵称和联系方式，关闭表单时清除', () => {
   const items=new Map()
@@ -14,7 +29,8 @@ test('仅同一账号可恢复本页未保存的昵称和联系方式，关闭�
   Object.defineProperty(globalThis,'sessionStorage',{value:storage,configurable:true})
   const draft={name:'修改中',contact:''}
   assert.equal(readDraft(email),undefined)
-  assert.ok(writeDraft(email,{...draft,location:{lat:31},note:'行程备注'}))
+  assert.ok(writeDraft(email,{...draft,location:{lat:31},note:'行程备注',gender:'female',
+    password:'example',currentPassword:'secret',code:'123456',ticket:'verification'}))
   assert.deepEqual(JSON.parse(items.get('jiaowoshun.draft')),{email,...draft})
   assert.deepEqual(readDraft(email),draft)
   assert.equal(readDraft('other@sjtu.edu.cn'),undefined)
