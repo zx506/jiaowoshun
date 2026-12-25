@@ -72,9 +72,17 @@ test('按方向、时间、两端距离及空座自动匹配，取消可补位�
   const shared = await driver('location', from)
   assert.equal((await a()).peers[0].location.lat, from.lat)
   assert.ok(shared.ride.location.updatedAt)
+  const point = { ...to, rideId: second.ride.id, driverId: first.ride.id }
+  await b('location', point)
+  assert.equal((await driver()).peers[1].location.lat, to.lat)
+  assert.equal((await a()).peers.length, 1)
   for (const d of [c, stranger]) assert.deepEqual((await d()).peers, [])
-  await driver('location', { clear: true })
+  await driver('location', { clear: true, rideId: second.ride.id }, 409)
+  await driver('location', { clear: true, rideId: first.ride.id })
+  assert.equal((await driver()).ride.locationOff, true)
+  await driver('location', { ...from, rideId: first.ride.id }, 409)
   assert.equal((await a()).peers[0].location, null)
+  assert.equal((await b()).ride.location.lat, to.lat)
   await b('cancel')
   assert.equal((await c()).peers.length, 1)
   await a('complete')
@@ -87,6 +95,8 @@ test('按方向、时间、两端距离及空座自动匹配，取消可补位�
   }
   await driver('complete')
   assert.equal((await c()).ride, null)
+  assert.ok(!(await driver('rides', trip('driver'))).ride.locationOff)
+  await driver('cancel')
 })
 
 test('并发申请不会超售，取消司机后清除定位并重新匹配，过期行程自动删除', async t => {
@@ -126,4 +136,57 @@ test('短途反向行程不配对，地图范围外的坐标不能发布', async
   const same = await rider('rides', trip('passenger', { to: near }))
   assert.equal(same.peers.length, 1)
   await driver('complete')
+})
+
+test('车主与每组乘客双向私聊，其他乘客和未匹配用户不能读写', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const [driver, a, b, other] = [device(), device(), device(), device()]
+  const driverId = (await driver('rides', trip('driver', { seats: 2 }))).ride.id
+  const aId = (await a('rides', trip('passenger'))).ride.id
+  const bId = (await b('rides', trip('passenger'))).ride.id
+  const toA = { rideId: driverId, peerId: aId, text: ' 在北门等 ' }
+  const reply = { rideId: aId, peerId: driverId, text: '收到' }
+  await driver('messages', { ...toA, peerId: null }, 400)
+  for (const text of [' ', '好'.repeat(301), null, 42, 'a\0b']) {
+    await driver('messages', { ...toA, text }, 400)
+  }
+  await driver('messages', { ...toA, senderId: bId, sentAt: 0 })
+  const [first] = (await a()).peers[0].messages
+  assert.ok(first.id > 0)
+  assert.deepEqual(first, { id: first.id, senderId: driverId, text: '在北门等', sentAt: Date.now() })
+  const messages = (await a('messages', reply)).peers[0].messages
+  assert.deepEqual(messages.map(m => m.senderId), [driverId, aId])
+  assert.equal(messages[1].text, '收到')
+  assert.deepEqual((await driver()).peers.map(p => p.messages), [messages, []])
+  assert.deepEqual((await b()).peers[0].messages, [])
+  await b('messages', { ...reply, rideId: bId, peerId: aId }, 409)
+  await b('messages', reply, 409)
+  await other('messages', toA, 409)
+  const otherId = (await other('rides', trip('driver'))).ride.id
+  assert.deepEqual((await other()).peers, [])
+  await other('messages', { ...toA, rideId: otherId }, 409)
+  await driver('cancel')
+  assert.deepEqual((await other()).peers[0].messages, [])
+  await a('messages', reply, 409)
+  await driver('rides', trip('driver'))
+  await driver('messages', toA, 409)
+  await other('complete')
+  await driver('complete')
+})
+
+test('每组对话只保留最近 50 条，取消后重新配对不继承旧消息', async () => {
+  const [driver, a, b] = [device(), device(), device()]
+  const rideId = (await driver('rides', trip('driver', { seats: 2 }))).ride.id
+  const peerId = (await a('rides', trip('passenger'))).ride.id
+  const bId = (await b('rides', trip('passenger'))).ride.id
+  await b('messages', { rideId: bId, peerId: rideId, text: '好'.repeat(300) })
+  for (let i = 0; i <= 50; i++) await driver('messages', { rideId, peerId, text: String(i) })
+  const messages = (await a()).peers[0].messages
+  assert.deepEqual(messages.map(m => m.text), Array.from({ length: 50 }, (_, i) => String(i + 1)))
+  assert.equal((await b()).peers[0].messages.length, 1)
+  await a('cancel')
+  assert.deepEqual((await a('rides', trip('passenger'))).peers[0].messages, [])
+  await a('messages', { rideId: peerId, peerId: rideId, text: '旧行程' }, 409)
+  await driver('complete')
+  assert.deepEqual((await b()).peers, [])
 })

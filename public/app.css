@@ -159,7 +159,8 @@ dialog::backdrop{background:#18284650;backdrop-filter:blur(3px)}
 #dialogForm{padding:22px 24px 25px}
 .row{justify-content:space-between;gap:10px}
 .dialog-head{margin-bottom:18px}
-.dialog-head button{background:var(--light);color:#637087;border-radius:50%;width:34px;height:34px}
+.dialog-head h2{overflow-wrap:anywhere}
+.dialog-head button{background:var(--light);color:#637087;border-radius:50%;width:34px;height:34px;flex:none}
 h2{font-size:21px;line-height:1.4;font-weight:650}
 h3{font-size:16px;line-height:1.55;margin:16px 0 6px}
 p,.sub{color:var(--gray);font-size:14px;line-height:1.65;overflow-wrap:anywhere}
@@ -167,7 +168,6 @@ label{display:block;margin:15px 0 6px;font-size:14px;font-weight:550}
 input,textarea{display:block;max-width:100%;width:100%;background:var(--light);border:1.5px solid transparent;border-radius:12px;padding:13px 14px;outline:0;font-size:16px;min-height:48px;appearance:none;resize:vertical}
 input:focus,textarea:focus{border-color:#5390ff;background:white}
 #content>.primary{margin-top:22px}
-.share-tip,#content>#sharePoint{margin-top:14px}
 #content .row button{flex:1}
 #content .privacy{justify-content:flex-start}
 #content .row{margin:16px 0}
@@ -198,13 +198,29 @@ input:focus,textarea:focus{border-color:#5390ff;background:white}
 .inline{gap:6px;font-size:14px;font-weight:500;margin:12px 0}
 .inline svg{color:#697892;width:18px}
 .inline span{margin:0 6px;color:#d0d5e0}
+.location-status{gap:6px;color:var(--gray);min-height:32px}
+.location-status svg{width:16px}
+.location-status p{flex:1;font-size:13px}
+#stop-location{font-size:13px;min-height:32px;color:var(--blue)}
 .person-info{border:1px solid var(--stroke);padding:14px;border-radius:14px;margin-top:10px}
 .person-info strong{overflow-wrap:anywhere}
+.person-info span.sub{flex:none;font-size:13px}
 .person-info .sub{margin:7px 0}
 .person-info .row{font-size:15px}
 .person-info button{color:var(--blue);min-height:34px;font-weight:500;overflow-wrap:anywhere;text-align:left}
 .person-info svg{width:16px}
-#ongoing .primary,#ongoing .secondary{margin-top:18px}
+.person-info [data-chat]{flex:none;padding:0 12px;min-height:38px;gap:6px;background:#ecf3ff;border-radius:11px}
+#messages{height:clamp(150px,41dvh,360px);overflow:auto;overscroll-behavior:contain;padding:4px 6px 0;overflow-wrap:anywhere}
+#messages p{text-align:center;padding-top:14%}
+#messages small{display:block;color:var(--gray);font-size:12px;margin-bottom:5px}
+#messages>div{margin-bottom:14px}
+#messages>div>div{display:inline-block;max-width:85%;text-align:left;white-space:pre-wrap;border-radius:4px 15px 15px;padding:9px 13px;line-height:1.5;background:var(--light)}
+#messages .outgoing{text-align:right}
+#messages .outgoing>div{background:var(--blue);color:white;border-radius:15px 4px 15px 15px}
+.composer{display:flex;gap:10px;border-top:1px solid var(--stroke);padding-top:14px}
+.composer input{min-width:0}
+.composer .primary{width:72px;height:48px;flex:none;font-size:16px}
+#complete{margin-top:18px}
 .text-action{color:var(--gray);height:42px;width:100%;margin:10px 0 -6px;font-size:15px}
 .warning{background:#d64e49;box-shadow:none}
 .warning:hover{background:#c04440}
@@ -282,8 +298,7 @@ input:focus,textarea:focus{border-color:#5390ff;background:white}
   #ongoing .person-info{margin-top:8px;padding:10px 13px}
   #ongoing .inline,#ongoing .person-info .sub{margin:4px 0}
   #ongoing .inline{margin:8px 0}
-  #ongoing .primary,#ongoing .secondary{margin-top:0;height:46px;font-size:16px}
-  .trip-actions{display:flex;gap:10px;margin-top:14px}
+  #complete{margin-top:14px;height:46px;font-size:16px}
   .text-action{margin-top:4px;height:37px}
   #ongoing>.row~p:first-of-type{font-size:13px}
   #ongoing h2{font-size:20px}
