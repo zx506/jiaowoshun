@@ -17,7 +17,7 @@ export function setupBoard({$, icon, views, modal, dialog, content, state, login
     $('board-count').textContent=currentKey?'群友分享的发车':items.length+' 趟可上车'
     const body=items.map(item=>views.routeRow(item,views.boardingAction(item))).join('') ||
       `<div class="empty">${icon('route')}<h3>${currentKey?'这趟车已不可上车':'暂时没有可上车的车次'}</h3>
-      <p>${currentKey?'发车可能已取消、完成或过期。':'换个时间或地点试试，也可以先发布自己的发车。'}</p></div>`
+      <p>${currentKey?'发车可能已取消、完成或过期。':'换个时间或地点试试，也可以返回约车界面发布行程。'}</p></div>`
     if(list.rendered!==body){
       list.innerHTML=body
       list.rendered=body
@@ -66,7 +66,7 @@ export function setupBoard({$, icon, views, modal, dialog, content, state, login
         <button type="button" id="reload-board">刷新</button></div>
         <div id="board-list"></div>
       </section>
-      <button type="button" class="secondary" id="board-return">${key?'浏览发车大厅':ride?'返回我的行程':'去发布发车'}</button>`)
+      <button type="button" class="secondary" id="board-return">${key?'浏览发车大厅':ride?'返回我的行程':'返回约车界面'}</button>`)
     $('reload-board').onclick=reload
     $('board-return').onclick=()=>{
       if(key)open()

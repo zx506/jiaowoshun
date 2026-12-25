@@ -181,10 +181,13 @@ export function fit(){
   map.setView(map.unproject(center,z),z,{animate:false})
 }
 export function toggleFull(force=!expanded()){
+  const changed=expanded()!==force
   document.body.classList.toggle('expanded',force)
-  $('expand').innerHTML=icon(force?'shrink':'expand')
-  $('expand').title=force?'返回行程':'展开地图'
-  $('expand').setAttribute('aria-label',$('expand').title)
+  if(changed){
+    $('expand').innerHTML=icon(force?'shrink':'expand')
+    $('expand').title=force?'返回行程':'展开地图'
+    $('expand').setAttribute('aria-label',$('expand').title)
+  }
   fit()
 }
 $('expand').onclick=()=>toggleFull()

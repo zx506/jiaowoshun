@@ -2,7 +2,9 @@
 #board{color:var(--blue);font-weight:600}
 #open-board{margin-top:10px;height:48px;font-size:16px}
 .join-seats{grid-template-columns:repeat(var(--cols,4),1fr);margin:8px 0 4px}
-#reload-board{color:#1959db;font-size:14px;min-height:36px}
+#target{display:flex;gap:12px;align-items:center;margin:4px 0 14px;padding:10px 12px;border-radius:12px;background:#eaf3ff}
+#target p{flex:1;font-size:13px;color:#264f96}
+#target button,#reload-board{color:#1959db;font-size:14px;min-height:36px}
 dialog:has(.board-view){width:min(510px,calc(100vw - 32px))}
 .board-roles{margin:0 0 14px}
 .board-roles button{font-size:15px;height:40px}

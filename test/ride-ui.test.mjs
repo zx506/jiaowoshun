@@ -57,7 +57,7 @@ test('发车大厅卡片显示主动上车按钮、我的发车和不可上车�
   const {boardingAction} = rideViews(String, String, String)
   assert.match(boardingAction(driver), /data-join="1".*上车/)
   assert.match(boardingAction({...driver, own: true, reason: '我的发车'}), /我的发车/)
-  assert.doesNotMatch(boardingAction({...driver, reason: '已满座'}), /data-join/)
+  assert.doesNotMatch(boardingAction({...driver, reason: '已有行程'}), /data-join/)
   assert.match(boardingAction({...driver, reason: '已满座'}), /已满座/)
 })
 
@@ -70,15 +70,13 @@ test('预约已可共享位置时，报到按钮仍按到达时间开放', () =>
   assert.match(journey({...state,arrivalReady:true,canShareLocation:false}).next,/我已到达上车点/)
 })
 
-test('完成按钮只在发车后显示，末组下车后车主仍能结束行程，车主可请未上车乘客下车', () => {
-  const {journey, peerActions} = rideViews(String, String, String)
+test('完成按钮只在出发后显示，末组下车后车主仍能结束行程', () => {
+  const {journey} = rideViews(String, String, String)
   const ride = {...driver,phase:'arrived'}
   const render = peers => journey({ride, peers, arrivalReady:true, meetingAt:now})
   const boarded = {...rider,phase:'boarded'}
   assert.doesNotMatch(render([boarded, {...rider,phase:'open'}]).next,/depart|complete/)
   assert.match(render([boarded]).next,/depart/)
-  assert.match(peerActions(ride, {...rider,phase:'open'}, false), /请下车/)
-  assert.equal(peerActions(rider, driver, false), '')
   ride.phase='departed'
   assert.match(render([]).next,/complete/)
 })

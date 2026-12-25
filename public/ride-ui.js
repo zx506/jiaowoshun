@@ -1,4 +1,4 @@
-import {matchesPlace} from './places.js'
+import {matchesPlace, maxEndpointMeters, nearEndpointMeters} from './places.js'
 
 function beijingTime(ms) {
   return new Date(ms + 8 * 3600000).toISOString().slice(0,16).replace('T',' ')
@@ -53,12 +53,14 @@ export function rideViews(icon, esc, timeLabel) {
     </li>`
   }
   function routeRow(item, actions) {
-    const seatTag = item.seats > 0 ? '余 ' + item.seats + ' 座' : '已满座'
+    const driver = item.role === 'driver'
+    const near = item.near == null ? '' : item.near ? `两端均在 ${nearEndpointMeters} 米内` : `至少一端相差 ${nearEndpointMeters}–${maxEndpointMeters} 米`
     return `<article class="ride-row">
       <div class="schedule"><strong>${timeLabel(item.departAt)}</strong>
-        <span class="offering">${seatTag}</span>
+        <span class="${driver?'offering':'seeking'}">${driver?'车找人 · 余 '+item.seats+' 座':'人找车 · '+item.seats+' 人'}</span>
       </div>
       <div class="pair"><div>${esc(item.from.name)}</div><div>${esc(item.to.name)}</div></div>
+      ${near?'<p class="proximity">'+near+'</p>':''}
       <div class="ride-actions">${actions}</div>
     </article>`
   }
@@ -66,6 +68,25 @@ export function rideViews(icon, esc, timeLabel) {
     if (item.own) return '<button type="button" class="minor" data-mine>我的发车</button>'
     if (item.reason) return '<span class="sub">'+esc(item.reason)+'</span>'
     return `<button type="button" class="solid" data-join="${item.id}">上车${icon('arrow-right')}</button>`
+  }
+  function proposal(item) {
+    if (item.own) return '<button type="button" class="minor" data-mine>我的行程</button>'
+    if (item.reason) return '<span class="sub">'+esc(item.reason)+'</span>'
+    return `<button type="button" class="solid" data-propose="${item.id}">${item.role==='driver'?'申请同行':'我可以捎'}${icon('arrow-right')}</button>`
+  }
+  function applications(state) {
+    const {requests,suggestions} = state
+    const incoming = requests.filter(r => !r.outgoing)
+    const outgoing = requests.filter(r => r.outgoing)
+    const group = (list, heading) => !list.length ? '' :
+      `<h3>${heading} · ${list.length}</h3>`+list.map(r=>routeRow(r.peer,
+        `<small>${timeLabel(r.expiresAt).split(' ').at(-1)} 前有效</small>`+
+        (r.outgoing ? `<button type="button" class="minor" data-decision="withdraw" data-request="${r.id}">撤回</button>` :
+          `<button type="button" class="minor" data-decision="decline" data-request="${r.id}">婉拒</button>
+           <button type="button" class="solid" data-decision="accept" data-request="${r.id}">同意同行</button>`)
+      )).join('')
+    return group(incoming,'收到的申请') + group(outgoing,'等待对方回复') +
+      (suggestions.length ? '<h3>顺路推荐</h3>'+suggestions.map(item=>routeRow(item,proposal(item))).join('') : '')
   }
   function journey(state) {
     const {ride,peers,arrivalReady,meetingAt} = state
@@ -77,43 +98,43 @@ export function rideViews(icon, esc, timeLabel) {
     const booked = peers.length>0
     const inCar = driving ? allAboard : ride.phase==='boarded'
     const step = departed ? 3 : inCar ? 2 : arrived ? 1 : 0
-    const phase = departed ? '行程中' : booked ? (driving?'有人上车':'已预约') : '等待上车'
+    const phase = departed ? '行程中' : booked ? '已确认' : state.requests.length ? '待确认' : '已发布'
     let title, hint, next = ''
     if (departed) {
-      title = driving ? '已发车，停止上车' : '正在前往目的地'
+      title = driving ? '已出发，停止接单' : '正在前往目的地'
       hint = driving ? (peers.length?'到站后可结束整车行程。':'乘客已全部到站，请结束本车行程。') : '到站后请完成自己的行程。'
       next = '<button class="primary" id="complete">完成行程</button>'
     } else if (!booked) {
-      title = '等待同学上车'
-      hint = state.share ? '已发布到发车大厅，同学可主动上车。' : '已停止接受上车，可取消后重新发布。'
+      title = state.requests.some(r=>!r.outgoing) ? '有人想和你同行' : driving ? '等顺路的同学' : '等顺路的车主'
+      hint = state.share ? '申请不占座，双方确认后才能联系。' : '已停止接受申请，可取消后重新发布。'
     } else {
-      title = driving ? (inCar?'乘客已全部上车':'已上车 '+peers.length+' 组乘客')
-        : inCar ? '已上车，等待发车' : arrived ? '车主已到达' : '已上车预约'
-      hint = '计划 '+timeLabel(meetingAt)+' 发车。'
+      title = driving ? (inCar?'乘客已全部上车':'已确认 '+peers.length+' 组乘客')
+        : inCar ? '已上车，等待出发' : arrived ? '车主已到达' : '已找到顺路车主'
+      hint = '车主计划 '+timeLabel(meetingAt)+' 出发。'
       if (!arrivalReady) hint += '出发前 10 分钟起可以报到。'
       else if (!driving && arrived && !inCar) {
         next = '<button class="primary" data-step="boarded">我已上车</button>'
       } else if (ride.phase==='open') {
         next = '<button class="primary" data-step="arrive">我已到达上车点</button>'
       } else if (driving && inCar) {
-        next = '<button class="primary" data-step="depart">确认发车</button>'
-      } else if (driving) hint += '请逐组确认上车，未到场可请下车。'
+        next = '<button class="primary" data-step="depart">确认出发</button>'
+      } else if (driving) hint += '请逐组确认上车，未到场可解除同行。'
       else if (!inCar) hint += '已通知车主你在上车点。'
     }
     const timeline = !booked && !departed ? '' :
-      '<ol class="steps">'+['已预约','车已到','已上车','已发车'].map((text,i)=>
+      '<ol class="steps">'+['已确认','车已到','已上车','已出发'].map((text,i)=>
         `<li class="${i<=step?'reached':''}" ${i===step?'aria-current="step"':''}>${text}</li>`).join('')+'</ol>'
     return {phase,title,hint,next,timeline,departed}
   }
   function peerActions(ride,peer,departed) {
     if (departed) return ''
-    if (ride.role!=='driver') return ''
-    const phase=peer.phase
+    const driver=ride.role==='driver'
+    const phase=driver?peer.phase:ride.phase
     return `<div class="ride-actions pair-status">
       <small>${phase==='boarded'?'已上车':phase==='arrived'?'乘客已到达':'等待会合'}</small>
-      <button class="minor" data-step="unpair" data-peer="${peer.id}">请下车</button>
-      ${ride.phase==='arrived' && phase!=='boarded' ? `<button class="solid" data-step="boarded" data-peer="${peer.id}">确认上车</button>`:''}
+      <button class="minor" data-step="unpair" data-peer="${peer.id}">解除同行</button>
+      ${driver && ride.phase==='arrived' && phase!=='boarded' ? `<button class="solid" data-step="boarded" data-peer="${peer.id}">确认上车</button>`:''}
     </div>`
   }
-  return {routeRow,boardingAction,journey,peerActions,historyRow,vehicleInfo}
+  return {routeRow,proposal,boardingAction,applications,journey,peerActions,historyRow,vehicleInfo}
 }

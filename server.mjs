@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 import { isIP } from 'node:net'
 import { extname, join, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { places } from './public/places.js'
+import { places, maxEndpointMeters, nearEndpointMeters } from './public/places.js'
 
 const root = join(import.meta.dirname, 'public')
 if (import.meta.main) process.umask(0o077)
@@ -13,6 +13,7 @@ if (db.location()?.startsWith(root + sep)) throw new Error('DB_PATH 请放在 pu
 const minute = 60_000
 const windowMs = 15 * minute
 const meetingWindow = 10 * minute
+const requestTTL = 10 * minute
 const sessionSeconds = 30 * 86400
 
 db.exec(`
@@ -213,8 +214,8 @@ function vehicleInfo(vehicle) {
 }
 
 function validateTrip(data, now) {
-  const { role = 'driver', seats, departAt } = data
-  if (role !== 'driver') fail('目前仅支持车主发布行程，乘客请前往发车大厅直接上车')
+  const { role, seats, departAt } = data
+  if (!['driver', 'passenger'].includes(role)) fail('请选择司机或乘客')
   if (!Number.isInteger(seats) || seats < 1 || seats > 4) fail('人数必须在 1 至 4 之间')
   if (!Number.isSafeInteger(departAt) || departAt < now - 2 * minute || departAt > now + 7 * 86400000) {
     fail('请选择未来 7 天内的出发时间')
@@ -223,7 +224,9 @@ function validateTrip(data, now) {
   const to = stop(data.to)
   if (from.lat === to.lat && from.lng === to.lng) fail('出发地和目的地不能相同')
   if (data.note != null && (typeof data.note !== 'string' || data.note.length > 120)) fail('备注最多 120 个字符')
-  return { role: 'driver', from, to, departAt, seats, note: data.note?.trim() || '', vehicle: vehicleInfo(data.vehicle) }
+  const trip = { role, from, to, departAt, seats, note: data.note?.trim() || '' }
+  if (role === 'driver') trip.vehicle = vehicleInfo(data.vehicle)
+  return trip
 }
 
 function validateJoin(data) {
@@ -232,6 +235,13 @@ function validateJoin(data) {
   if (!Number.isInteger(seats) || seats < 1 || seats > 4) fail('上车人数必须在 1 至 4 之间')
   if (data.note != null && (typeof data.note !== 'string' || data.note.length > 120)) fail('备注最多 120 个字符')
   return { driverId: data.driverId, seats, note: data.note?.trim() || '' }
+}
+
+function distance(a, b) {
+  const rad = Math.PI / 180
+  const h = Math.sin((a.lat - b.lat) * rad / 2) ** 2 +
+    Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin((a.lng - b.lng) * rad / 2) ** 2
+  return 12742000 * Math.asin(Math.sqrt(Math.min(1, h)))
 }
 
 // 旧匿名行程和整合版行程只按原有期限清理，不参与新版撮合。
@@ -258,13 +268,11 @@ const resetEmptyCar = db.prepare(`UPDATE flow_rides SET phase = 'open'
 const forgetLocations = db.prepare(`UPDATE flow_rides SET location = NULL WHERE location IS NOT NULL
   AND (location->>'updatedAt' < ? OR (driverId IS NULL AND NOT EXISTS (
     SELECT 1 FROM flow_rides p WHERE p.driverId = flow_rides.id)))`)
-const dropUnpairedPassengers = db.prepare(`DELETE FROM flow_rides WHERE driverId IS NULL AND trip->>'role' = 'passenger'`)
 function cleanup(now) {
   // 读取行程之前撤销已过期会话的位置，不等下一轮定时清理。
   expireSessions.run(now)
   expireRequests.run(now)
-  dropUnpairedPassengers.run()
-  // 已上车的乘客跟随车主的时钟；已发车的车即使最后一组提前完成也不得补位。
+  // 已同行的乘客跟随车主的时钟；已出发的车即使最后一组提前完成也不得补位。
   expireTrips.run({ended: now - 120 * minute, closed: now - windowMs})
   resetEmptyCar.run()
   forgetLocations.run(now - 5 * minute)
@@ -287,9 +295,10 @@ const trimHistory = db.prepare(`DELETE FROM flow_messages WHERE id IN (
 
 const all = db.prepare('SELECT id, owner, trip, driverId, location, phase, shareKey FROM flow_rides ORDER BY id')
 const source = db.prepare('SELECT sessionDigest = ? AS mine FROM flow_sources WHERE rideId = ?')
+const pending = db.prepare('SELECT * FROM ride_requests WHERE driver = ? OR passenger = ? ORDER BY id')
+const takeSeat = db.prepare('UPDATE flow_rides SET driverId = ? WHERE id = ? AND driverId IS NULL')
 const setPhase = db.prepare('UPDATE flow_rides SET phase = ? WHERE id = ?')
 const removeRide = db.prepare('DELETE FROM flow_rides WHERE id = ?')
-const removePassengers = db.prepare('DELETE FROM flow_rides WHERE driverId = ?')
 const recordGroup = db.prepare(`INSERT INTO ride_history
   (passengerRide, driverRide, driverAccount, passengerAccount, seats, completedAt) VALUES (?, ?, ?, ?, ?, ?)`)
 
@@ -300,27 +309,43 @@ function rides(owner) {
   })
   const byId = new Map(rows.map(row => [row.id, row]))
   for (const row of rows) {
-    if (row.driverId && byId.has(row.driverId)) byId.get(row.driverId).remaining -= row.trip.seats
+    if (row.driverId) byId.get(row.driverId).remaining -= row.trip.seats
   }
   const mine = rows.find(row => row.owner === owner)
   const peers = mine ? rows.filter(r => r.driverId === mine.id || r.id === mine.driverId) : []
   const driver = mine?.trip.role === 'driver' ? mine : byId.get(mine?.driverId)
-  return { rows, byId, mine, peers, driver }
+  const requests = mine ? pending.all(mine.id, mine.id) : []
+  return { rows, byId, mine, peers, driver, requests }
 }
 
 function unavailable(row, now) {
-  if (row.phase === 'departed') return '已发车'
-  if (row.driverId) return '已上车'
-  if (row.trip.departAt + windowMs <= now) return '已停止上车'
-  if (row.remaining <= 0) return '已满座'
+  if (row.phase === 'departed') return '已出发'
+  if (row.driverId) return '已找到车主'
+  if (row.trip.departAt + windowMs <= now) return '已停止申请'
+  if (!row.remaining) return '已满座'
   return ''
 }
 
-function distance(a, b) {
-  const rad = Math.PI / 180
-  const h = Math.sin((a.lat - b.lat) * rad / 2) ** 2 +
-    Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin((a.lng - b.lng) * rad / 2) ** 2
-  return 12742000 * Math.asin(Math.sqrt(Math.min(1, h)))
+// 仅用于推荐和受理申请，不写入同行关系。两端都近、时间接近的排在前面。
+function compareTrips(a, b, now) {
+  if (unavailable(a, now) || unavailable(b, now)) return { reason: '行程已不可申请' }
+  const x = a.trip, y = b.trip
+  if (x.role === y.role) return { reason: '出行身份相同' }
+  const [driver, passenger] = x.role === 'driver' ? [a, b] : [b, a]
+  if (driver.remaining < passenger.trip.seats) return { reason: '余座不足' }
+  const dt = Math.abs(x.departAt - y.departAt)
+  if (dt > windowMs) return { reason: '时间相差超过 15 分钟' }
+  const start = distance(x.from, y.from), end = distance(x.to, y.to)
+  // 消除经纬度换算的浮点误差，恰好在距离上限时仍可申请。
+  const offset = Math.round(Math.max(start, end) * 1e6) / 1e6
+  if (offset > maxEndpointMeters) return { reason: `起点或终点偏差超过 ${maxEndpointMeters} 米` }
+  const direction = (x.to.lat - x.from.lat) * (y.to.lat - y.from.lat) +
+    (x.to.lng - x.from.lng) * (y.to.lng - y.from.lng) * Math.cos(x.from.lat * Math.PI / 180) ** 2
+  if (direction <= 0 || start + end >= distance(x.from, y.to) + distance(x.to, y.from)) {
+    return { reason: '行驶方向不一致' }
+  }
+  const near = offset <= nearEndpointMeters
+  return { near, rank: (near ? 0 : 40) + Math.round(10 * ((start + end) / maxEndpointMeters + dt / windowMs)) }
 }
 
 // 公共摘要不使用用户输入的地点名、备注或坐标，分享文案也只从这里取值。
@@ -341,50 +366,99 @@ function listing(row) {
   return { id: row.id, role, from: publicStop(from), to: publicStop(to), departAt, seats: row.remaining }
 }
 
-function catalog(snapshot, now, key) {
-  const { mine, rows } = snapshot
+function catalog(snapshot, now, key, recommendOnly = false) {
+  const { mine, rows, requests } = snapshot
+  const related = new Map(requests.map(r => [r.driver === mine.id ? r.passenger : r.driver, r]))
   const items = []
   for (const row of rows) {
-    if (row.trip.role !== 'driver') continue
+    if (!recommendOnly && row.trip.role !== 'driver') continue
     if (key && row.shareKey !== key) continue
     const status = unavailable(row, now)
     if (status && !key) continue
     const own = mine?.id === row.id
-    const reason = status || (own ? '我的发车' : mine ? '已有行程' : '')
-    items.push({ ...listing(row), reason, own })
+    if (recommendOnly) {
+      const match = mine && !own ? compareTrips(mine, row, now) : {}
+      const request = related.get(row.id)
+      const reason = status || (own ? '我的行程' : request?.declined ? '已婉拒' :
+        request ? (request.sender === mine.id ? '等待回复' : '请在我的行程中确认') : match.reason)
+      if (reason) continue
+      items.push({ ...listing(row), ...match, reason, own })
+    } else {
+      const reason = status || (own ? '我的发车' : mine ? '已有行程' : '')
+      items.push({ ...listing(row), reason, own })
+    }
   }
-  return items.sort((a, b) => a.departAt - b.departAt || a.id - b.id)
+  return recommendOnly
+    ? items.sort((a, b) => (a.rank ?? 100) - (b.rank ?? 100) || a.departAt - b.departAt)
+    : items.sort((a, b) => a.departAt - b.departAt || a.id - b.id)
 }
 
 function state(owner, now, digest) {
   const snapshot = rides(owner)
-  const { mine, driver, peers, rows } = snapshot
+  const { mine, driver, peers, rows, requests, byId } = snapshot
   const sharing = mine && source.get(digest, mine.id)
-  // 上车后即可共享位置，发车时间只限制报到、上车和发车。
+  // 确认同行即可共享位置，预约时间只限制报到、上车和出发。
   const locationReady = peers.length > 0
   const meetingAt = locationReady ? driver.trip.departAt : null
   const arrivalReady = meetingAt !== null && now >= meetingAt - meetingWindow
   const details = r => ({ ...r.trip, id: r.id, phase: r.phase, location: locationReady ? r.location : null })
-  const canList = mine?.trip.role === 'driver' && !unavailable(mine, now)
+  const canSuggest = mine && !unavailable(mine, now)
+  const canShare = canSuggest && mine.trip.role === 'driver'
   return {
     ride: mine ? { ...details(mine), locationOff: !sharing } : null,
     meetingAt, arrivalReady, locationReady, canShareLocation: !!sharing?.mine && locationReady,
-    share: canList ? { ...listing(mine), key: mine.shareKey } : null,
+    share: canShare ? { ...listing(mine), key: mine.shareKey } : null,
     peers: peers.map(r => ({
       ...details(r), messages: history.all({ rideId: mine.id, peerId: r.id })
     })),
+    requests: requests.filter(r => !r.declined).map(r => {
+      const peer = byId.get(r.driver === mine.id ? r.passenger : r.driver)
+      return { id: r.id, outgoing: r.sender === mine.id, expiresAt: r.expiresAt,
+        peer: { ...listing(peer), near: compareTrips(mine, peer, now).near } }
+    }),
+    suggestions: canSuggest ? catalog(snapshot, now, null, true).slice(0, 3) : [],
     remainingSeats: mine?.trip.role === 'driver' ? mine.remaining : null,
     counts: {
-      driver: rows.filter(r => r.trip.role === 'driver' && !unavailable(r, now)).length
+      driver: rows.filter(r => r.trip.role === 'driver' && !unavailable(r, now)).length,
+      passenger: rows.filter(r => r.trip.role === 'passenger' && !unavailable(r, now)).length
     }
   }
+}
+
+function propose({ mine, byId, requests }, peerId, now) {
+  const peer = byId.get(peerId)
+  if (!peer || peer === mine) fail('找不到可申请的行程', 409)
+  const { reason } = compareTrips(mine, peer, now)
+  if (reason) fail(reason, 409)
+  if (requests.some(r => r.driver === peerId || r.passenger === peerId)) fail('已申请或已婉拒', 409)
+  const [driver, passenger] = mine.trip.role === 'driver' ? [mine, peer] : [peer, mine]
+  const until = Math.min(now + requestTTL, Math.min(mine.trip.departAt, peer.trip.departAt) + windowMs)
+  db.prepare('INSERT INTO ride_requests(driver,passenger,sender,expiresAt) VALUES (?,?,?,?)')
+    .run(driver.id, passenger.id, mine.id, until)
+}
+
+function respond({ mine, byId, requests }, { requestId, decision }, now) {
+  const r = requests.find(item => item.id === requestId && !item.declined)
+  if (!r) fail('申请已处理或过期', 409)
+  const allowed = r.sender === mine.id ? ['withdraw'] : ['accept', 'decline']
+  if (!allowed.includes(decision)) fail('无权处理此申请', 409)
+  if (decision === 'withdraw') return db.prepare('DELETE FROM ride_requests WHERE id = ?').run(r.id)
+  if (decision === 'decline') return db.prepare('UPDATE ride_requests SET declined = 1 WHERE id = ?').run(r.id)
+  // 调用方持有 BEGIN IMMEDIATE 写锁。整组扣座和清理过期候选在一次事务内完成。
+  const car = byId.get(r.driver), group = byId.get(r.passenger)
+  const { reason } = compareTrips(car, group, now)
+  if (reason) fail(reason, 409)
+  if (takeSeat.run(car.id, group.id).changes !== 1) fail('乘客已有同行车主', 409)
+  db.prepare(`DELETE FROM ride_requests WHERE (passenger = ? AND declined = 0) OR (driver = ? AND declined = 0
+    AND passenger IN (SELECT id FROM flow_rides WHERE trip->>'seats' > ?))`)
+    .run(group.id, car.id, car.remaining - group.trip.seats)
 }
 
 function progress(path, data, { mine, peers, driver }, now) {
   const driving = mine === driver
   const departed = driver?.phase === 'departed'
   if (path === '/api/complete') {
-    if (!departed) fail('发车后才能完成行程', 409)
+    if (!departed) fail('出发后才能完成行程', 409)
     for (const group of driving ? peers : [mine]) {
       recordGroup.run(group.id, driver.id, driver.owner, group.owner, group.trip.seats, now)
     }
@@ -392,19 +466,20 @@ function progress(path, data, { mine, peers, driver }, now) {
     removeRide.run(mine.id)
     return
   }
-  if (departed) fail('行程已经发车', 409)
+  if (departed) fail('行程已经出发', 409)
   if (path === '/api/cancel') {
-    // 车主取消发车时一并释放所有已上车乘客；乘客取消上车时直接删除自身记录。
-    if (driving) removePassengers.run(mine.id)
     removeRide.run(mine.id)
     return
   }
-  if (!driver || !peers.length) fail('还没有乘客上车', 409)
+  if (!driver || !peers.length) fail('请先确认同行', 409)
   if (path === '/api/unpair') {
     const peer = peers.find(p => p.id === data.peerId)
-    if (!peer) fail('乘客信息已变化', 409)
+    if (!peer) fail('同行信息已变化', 409)
     const group = driving ? peer : mine
-    removeRide.run(group.id)
+    db.prepare('UPDATE flow_rides SET driverId = NULL WHERE id = ?').run(group.id)
+    db.prepare('DELETE FROM flow_messages WHERE senderId = ? OR recipientId = ?').run(group.id, group.id)
+    db.prepare('INSERT INTO ride_requests(driver,passenger,sender,expiresAt,declined) VALUES (?,?,?,?,1)')
+      .run(driver.id, group.id, mine.id, now)
     return
   }
   if (now < driver.trip.departAt - meetingWindow) fail('出发前 10 分钟起可以报到', 409)
@@ -415,7 +490,8 @@ function progress(path, data, { mine, peers, driver }, now) {
     return setPhase.run('boarded', group.id)
   }
   if (path === '/api/depart' && driving && driver.phase === 'arrived') {
-    if (peers.some(p => p.phase !== 'boarded')) fail('请先确认所有乘客已上车，或请未到场乘客下车', 409)
+    if (peers.some(p => p.phase !== 'boarded')) fail('请先确认所有乘客已上车，或解除未到场的同行', 409)
+    db.prepare('DELETE FROM ride_requests WHERE driver = ?').run(mine.id)
     return setPhase.run('departed', mine.id)
   }
   fail('行程状态已变化，请刷新', 409)
@@ -424,7 +500,7 @@ function progress(path, data, { mine, peers, driver }, now) {
 function action(path, data, owner, now, user, digest) {
   if (path === '/api/state') return
   const snapshot = rides(owner)
-  const { mine, byId, driver } = snapshot
+  const { mine, driver } = snapshot
   if (path === '/api/profile') {
     if (mine) fail('行程结束后才能修改资料', 409)
     return
@@ -435,12 +511,13 @@ function action(path, data, owner, now, user, digest) {
     const { lastInsertRowid } = db.prepare('INSERT INTO flow_rides(owner, trip, shareKey) VALUES (?, ?, ?)')
       .run(owner, JSON.stringify(trip), randomBytes(16).toString('hex'))
     db.prepare('INSERT INTO flow_sources(rideId, sessionDigest) VALUES (?, ?)').run(lastInsertRowid, digest)
+    if (data.targetId != null) propose(rides(owner), data.targetId, now)
     return
   }
   if (path === '/api/join') {
     if (mine) fail('你已有进行中的行程，请先完成或取消', 409)
     const { driverId, seats, note } = validateJoin(data)
-    const car = byId.get(driverId)
+    const car = snapshot.byId.get(driverId)
     if (!car || car.trip.role !== 'driver' || car.driverId) fail('找不到可上车的行程', 409)
     const status = unavailable(car, now)
     if (status) fail(status, 409)
@@ -462,6 +539,8 @@ function action(path, data, owner, now, user, digest) {
   }
   if (!mine) fail('当前没有进行中的行程', 409)
   if (mine.id !== data.rideId) fail('行程已变更，请重新确认', 409)
+  if (path === '/api/request') return propose(snapshot, data.peerId, now)
+  if (path === '/api/respond') return respond(snapshot, data, now)
   if (path === '/api/messages') {
     const { rideId, peerId } = data
     if (!Number.isSafeInteger(peerId)) fail('请选择聊天对象')
@@ -562,7 +641,7 @@ async function body(req) {
 
 const findSession = db.prepare('SELECT email FROM sessions WHERE digest = ? AND expiresAt > ?')
 const posts = ['/api/rides', '/api/join', '/api/cancel', '/api/complete', '/api/location', '/api/messages', '/api/profile',
-  '/api/board', '/api/history', '/api/arrive', '/api/boarded', '/api/depart', '/api/unpair',
+  '/api/board', '/api/history', '/api/request', '/api/respond', '/api/arrive', '/api/boarded', '/api/depart', '/api/unpair',
   '/api/auth/code', '/api/auth/verify', '/api/auth/logout']
 async function api(req, res, path) {
   const { origin, host, cookie } = req.headers
