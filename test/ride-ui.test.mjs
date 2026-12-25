@@ -38,13 +38,51 @@ test('分享文案使用固定北京时间，不包含备注、账号、联系�
   assert.match(shareText(rider,link),/1 人同行/)
 })
 
+test('找车信息在当前行程展示，不混入历史、分享和广场，兼容未填写车辆的旧行程', () => {
+  const views = rideViews(String, String, String)
+  const car = {...driver,vehicle:{plate:'沪AD12345',color:'湖蓝色'}}
+  const fields = /沪AD12345|湖蓝色/
+  assert.doesNotMatch(views.routeRow(car,''),fields)
+  assert.doesNotMatch(shareText(car,'link'),fields)
+  assert.doesNotMatch(views.historyRow({...car,completedAt:now}),fields)
+  assert.equal(views.vehicleInfo({ride:rider,peers:[]}), '')
+  assert.match(views.vehicleInfo({ride:rider,peers:[driver]}),/在线聊天/)
+  assert.match(views.vehicleInfo({ride:car,peers:[]}),/我的车辆/)
+  const info = views.vehicleInfo({ride:rider,peers:[car]})
+  assert.match(info,/沪AD12345/)
+  assert.match(info,/湖蓝色/)
+})
+
+test('预约已可共享位置时，报到按钮仍按到达时间开放', () => {
+  const {journey} = rideViews(String, String, String)
+  const state = {ride:{...rider,phase:'open'},peers:[{...driver,phase:'open'}],
+    meetingAt:driver.departAt,locationReady:true,canShareLocation:true,arrivalReady:false}
+  assert.equal(journey(state).next,'')
+  assert.match(journey(state).hint,/10 分钟.*报到/)
+  assert.match(journey({...state,arrivalReady:true,canShareLocation:false}).next,/我已到达上车点/)
+})
+
 test('完成按钮只在出发后显示，末组下车后车主仍能结束行程', () => {
   const {journey} = rideViews(String, String, String)
   const ride = {...driver,phase:'arrived'}
-  const render = peers => journey({ride, peers, locationReady:true, meetingAt:now})
+  const render = peers => journey({ride, peers, arrivalReady:true, meetingAt:now})
   const boarded = {...rider,phase:'boarded'}
   assert.doesNotMatch(render([boarded, {...rider,phase:'open'}]).next,/depart|complete/)
   assert.match(render([boarded]).next,/depart/)
   ride.phase='departed'
   assert.match(render([]).next,/complete/)
+})
+
+test('历史摘要按北京时间展示角色、人数与完成时间，不展示行程隐私', () => {
+  const views = rideViews(String, String, String)
+  const record = { ...driver, completedAt:now+30*60000, contact:'wx_private', note:'车牌', name:'私密昵称' }
+  const car = views.historyRow(record)
+  assert.match(car,/车主/)
+  assert.match(car,/搭载人数 3 人/)
+  assert.match(car,/2026-12-26 00:10/)
+  assert.doesNotMatch(car,/私密|车牌|wx_private|北区|校区|121\.4/)
+  const group = views.historyRow({...rider,completedAt:now})
+  assert.match(group,/乘客/)
+  assert.match(group,/乘车人数 1 人/)
+  assert.match(group,/2026-12-25 23:40/)
 })

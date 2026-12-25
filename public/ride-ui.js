@@ -1,9 +1,13 @@
 import {matchesPlace, maxEndpointMeters, nearEndpointMeters} from './places.js'
 
+function beijingTime(ms) {
+  return new Date(ms + 8 * 3600000).toISOString().slice(0,16).replace('T',' ')
+}
+
 // Public route summaries are already redacted by the server. Never format a full
 // ride or peer as a share message.
 export function shareText(share, link) {
-  const when = new Date(share.departAt + 8 * 3600000).toISOString().slice(0,16).replace('T',' ')
+  const when = beijingTime(share.departAt)
   const driver = share.role === 'driver'
   return [
     driver ? '🚗 交我顺｜顺路捎人' : '🙋 交我顺｜求捎一下',
@@ -31,6 +35,26 @@ export function boardResults(items, filters, now) {
 }
 
 export function rideViews(icon, esc, timeLabel) {
+  function vehicleInfo({ride, peers}) {
+    const driving = ride.role === 'driver'
+    const car = driving ? ride : peers.find(p => p.role === 'driver')
+    if (!car) return ''
+    if (!car.vehicle) return driving ? '' : '<p class="sub">车主未填写车辆信息，请通过在线聊天确认。</p>'
+    const {plate,color} = car.vehicle
+    return `<div class="vehicle-info">
+      <span>${icon('car-front')}${driving?'我的车辆':'同行车辆'}</span>
+      <strong>${esc(plate)}</strong><b>${esc(color)}</b>
+    </div>`
+  }
+  function historyRow({role, seats, completedAt}) {
+    const driver = role === 'driver'
+    return `<li class="history-row">
+      <span class="${driver?'offering':'seeking'}">${icon(driver?'car-front':'user-round')}${driver?'车主':'乘客'}</span>
+      <div><strong>${driver?'搭载人数':'乘车人数'} ${Number(seats)} 人</strong>
+        <time datetime="${new Date(completedAt).toISOString()}">${beijingTime(completedAt)} 完成</time></div>
+      ${icon('circle-check')}
+    </li>`
+  }
   function routeRow(item, actions) {
     const driver = item.role === 'driver'
     const near = item.near == null ? '' : item.near ? `两端均在 ${nearEndpointMeters} 米内` : `至少一端相差 ${nearEndpointMeters}–${maxEndpointMeters} 米`
@@ -63,7 +87,7 @@ export function rideViews(icon, esc, timeLabel) {
       (suggestions.length ? '<h3>顺路推荐</h3>'+suggestions.map(item=>routeRow(item,proposal(item))).join('') : '')
   }
   function journey(state) {
-    const {ride,peers,locationReady,meetingAt} = state
+    const {ride,peers,arrivalReady,meetingAt} = state
     const driving = ride.role==='driver'
     const car = driving ? ride : peers[0]
     const departed = car?.phase==='departed'
@@ -85,7 +109,7 @@ export function rideViews(icon, esc, timeLabel) {
       title = driving ? (inCar?'乘客已全部上车':'已确认 '+peers.length+' 组乘客')
         : inCar ? '已上车，等待出发' : arrived ? '车主已到达' : '已找到顺路车主'
       hint = '车主计划 '+timeLabel(meetingAt)+' 出发。'
-      if (!locationReady) hint += '出发前 10 分钟开始会合。'
+      if (!arrivalReady) hint += '出发前 10 分钟起可以报到。'
       else if (!driving && arrived && !inCar) {
         next = '<button class="primary" data-step="boarded">我已上车</button>'
       } else if (ride.phase==='open') {
@@ -110,5 +134,5 @@ export function rideViews(icon, esc, timeLabel) {
       ${driver && ride.phase==='arrived' && phase!=='boarded' ? `<button class="solid" data-step="boarded" data-peer="${peer.id}">确认上车</button>`:''}
     </div>`
   }
-  return {routeRow,proposal,applications,journey,peerActions}
+  return {routeRow,proposal,applications,journey,peerActions,historyRow,vehicleInfo}
 }

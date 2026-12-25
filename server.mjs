@@ -202,6 +202,17 @@ function stop(point) {
   return { ...coords(point), name: field(point.name, '地点名称', 60) }
 }
 
+// 只校验常见车牌的输入格式，不作车辆认证。信息随本次活动行程清除。
+function vehicleInfo(vehicle) {
+  const plate = field(vehicle?.plate, '车牌号', 16).normalize('NFKC').toUpperCase().replace(/[\s·•.-]/g, '')
+  if (!/^[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼][A-HJ-NP-Z][A-HJ-NP-Z0-9]{5,6}$/.test(plate)) {
+    fail('请填写完整的 7 或 8 位车牌号，例如沪A12345 或沪AD12345')
+  }
+  const color = field(vehicle?.color, '车身颜色', 10)
+  if (!/^[\p{Script=Han}a-zA-Z]+$/u.test(color)) fail('请用文字填写车身颜色，例如白色或深灰色')
+  return { plate, color }
+}
+
 function validateTrip(data, now) {
   const { role, seats, departAt } = data
   if (!['driver', 'passenger'].includes(role)) fail('请选择司机或乘客')
@@ -213,7 +224,9 @@ function validateTrip(data, now) {
   const to = stop(data.to)
   if (from.lat === to.lat && from.lng === to.lng) fail('出发地和目的地不能相同')
   if (data.note != null && (typeof data.note !== 'string' || data.note.length > 120)) fail('备注最多 120 个字符')
-  return { role, from, to, departAt, seats, note: data.note?.trim() || '' }
+  const trip = { role, from, to, departAt, seats, note: data.note?.trim() || '' }
+  if (role === 'driver') trip.vehicle = vehicleInfo(data.vehicle)
+  return trip
 }
 
 function distance(a, b) {
@@ -368,13 +381,15 @@ function state(owner, now, digest) {
   const snapshot = rides(owner)
   const { mine, driver, peers, rows, requests, byId } = snapshot
   const sharing = mine && source.get(digest, mine.id)
-  const meetingAt = peers.length ? driver.trip.departAt : null
-  const locationReady = meetingAt !== null && now >= meetingAt - meetingWindow
+  // 确认同行即可共享位置，预约时间只限制报到、上车和出发。
+  const locationReady = peers.length > 0
+  const meetingAt = locationReady ? driver.trip.departAt : null
+  const arrivalReady = meetingAt !== null && now >= meetingAt - meetingWindow
   const details = r => ({ ...r.trip, id: r.id, phase: r.phase, location: locationReady ? r.location : null })
   const canList = mine && !unavailable(mine, now)
   return {
     ride: mine ? { ...details(mine), locationOff: !sharing } : null,
-    meetingAt, locationReady, canShareLocation: !!sharing?.mine && locationReady,
+    meetingAt, arrivalReady, locationReady, canShareLocation: !!sharing?.mine && locationReady,
     share: canList ? { ...listing(mine), key: mine.shareKey } : null,
     peers: peers.map(r => ({
       ...details(r), messages: history.all({ rideId: mine.id, peerId: r.id })
@@ -450,7 +465,7 @@ function progress(path, data, { mine, peers, driver }, now) {
       .run(driver.id, group.id, mine.id, now)
     return
   }
-  if (now < driver.trip.departAt - meetingWindow) fail('出发前 10 分钟开始会合', 409)
+  if (now < driver.trip.departAt - meetingWindow) fail('出发前 10 分钟起可以报到', 409)
   if (path === '/api/arrive' && mine.phase === 'open') return setPhase.run('arrived', mine.id)
   if (path === '/api/boarded' && driver.phase === 'arrived') {
     const group = driving ? peers.find(p => p.id === data.peerId) : mine
@@ -509,10 +524,7 @@ function action(path, data, owner, now, user, digest) {
     if (!sharing) fail('本次行程已停止共享位置', 409)
     if (!sharing.mine) fail('只有发布行程的设备可以共享位置', 403)
     if (mine.driverId && data.driverId !== mine.driverId) fail('匹配的车主已变更', 409)
-    if (!mine.driverId && !db.prepare('SELECT 1 FROM flow_rides WHERE driverId = ?').get(mine.id)) {
-      fail('匹配成功后才能共享位置', 409)
-    }
-    if (!driver || now < driver.trip.departAt - meetingWindow) fail('出发前 10 分钟才能共享位置', 409)
+    if (!driver || !snapshot.peers.length) fail('匹配成功后才能共享位置', 409)
     const location = JSON.stringify({ ...coords(data), updatedAt: now })
     db.prepare('UPDATE flow_rides SET location = ? WHERE id = ?').run(location, mine.id)
   } else {
@@ -521,6 +533,18 @@ function action(path, data, owner, now, user, digest) {
   }
 }
 
+const historyPageSize = 10
+// 乘客按组计，车主按车次计。最后一组先下车时，仍在行驶的车暂不列入车主历史。
+const completedTrips = db.prepare(`
+  SELECT role, seats, completedAt FROM (
+    SELECT 'driver' AS role, driverRide AS tripId, sum(seats) AS seats, max(completedAt) AS completedAt
+    FROM ride_history h
+    WHERE driverAccount = $owner AND NOT EXISTS (SELECT 1 FROM flow_rides WHERE id = h.driverRide)
+    GROUP BY driverRide
+    UNION ALL
+    SELECT 'passenger', passengerRide, seats, completedAt
+    FROM ride_history WHERE passengerAccount = $owner
+  ) ORDER BY completedAt DESC, tripId DESC LIMIT $limit OFFSET $offset`)
 const account = db.prepare('SELECT id, name, contact FROM accounts WHERE email = ?')
 const saveAccount = db.prepare(`INSERT INTO accounts(email, name, contact) VALUES (?, ?, ?)
   ON CONFLICT(email) DO UPDATE SET name = excluded.name, contact = excluded.contact
@@ -536,6 +560,13 @@ function transact(path, data, email, digest, now) {
     } else if (email) person = account.get(email)
     const owner = person?.id ?? null
     const user = email ? { email, name: person?.name ?? '', contact: person?.contact ?? '' } : null
+    if (path === '/api/history') {
+      const { offset = 0 } = data
+      if (!Number.isSafeInteger(offset) || offset < 0) fail('无效的历史行程分页位置')
+      const items = completedTrips.all({ owner, offset, limit: historyPageSize + 1 })
+      db.exec('COMMIT')
+      return { items: items.slice(0, historyPageSize), hasMore: items.length > historyPageSize }
+    }
     if (path === '/api/board') {
       if (data.key !== undefined && (typeof data.key !== 'string' || !/^[a-f0-9]{32}$/.test(data.key))) fail('分享链接无效')
       const items = catalog(rides(owner), now, data.key)
@@ -570,7 +601,7 @@ async function body(req) {
 
 const findSession = db.prepare('SELECT email FROM sessions WHERE digest = ? AND expiresAt > ?')
 const posts = ['/api/rides', '/api/cancel', '/api/complete', '/api/location', '/api/messages', '/api/profile',
-  '/api/board', '/api/request', '/api/respond', '/api/arrive', '/api/boarded', '/api/depart', '/api/unpair',
+  '/api/board', '/api/history', '/api/request', '/api/respond', '/api/arrive', '/api/boarded', '/api/depart', '/api/unpair',
   '/api/auth/code', '/api/auth/verify', '/api/auth/logout']
 async function api(req, res, path) {
   const { origin, host, cookie } = req.headers
