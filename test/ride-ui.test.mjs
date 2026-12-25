@@ -61,6 +61,17 @@ test('发车大厅卡片显示主动上车按钮、我的发车和不可上车�
   assert.match(boardingAction({...driver, reason: '已满座'}), /已满座/)
 })
 
+test('乘客没有车主分享链接，发布、发出申请和收到邀请时都能继续匹配', () => {
+  const {journey} = rideViews(String, String, String)
+  const state = {ride:rider, peers:[], share:null}
+  for (const requests of [[], [{outgoing:true}], [{outgoing:false}]]) {
+    const {phase,hint} = journey({...state,requests})
+    assert.equal(phase,requests.length?'待确认':'已发布')
+    assert.match(hint,/申请不占座/)
+    assert.doesNotMatch(hint,/已停止|重新发布/)
+  }
+})
+
 test('预约已可共享位置时，报到按钮仍按到达时间开放', () => {
   const {journey} = rideViews(String, String, String)
   const state = {ride:{...rider,phase:'open'},peers:[{...driver,phase:'open'}],
