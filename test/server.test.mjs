@@ -72,17 +72,30 @@ async function login(email = `user${++nextId}@sjtu.edu.cn`) {
 const minute = 60_000
 const from = { name: '北区', lat: 31.02, lng: 121.43 }
 const to = { name: '校门', lat: 31.04, lng: 121.42 }
-function trip(role, changes) {
-  const vehicle = role === 'driver' ? {plate:'沪A12345',color:'白色'} : undefined
-  return { role, from, to, departAt: Date.now(), seats: 1, name: '同学', contact: 'wx_test', vehicle, ...changes }
+function trip(changes) {
+  return {
+    role: 'driver', from, to, departAt: Date.now(), seats: 1,
+    name: '车主', contact: 'wx_test', vehicle: { plate: '沪A12345', color: '白色' },
+    ...changes
+  }
+}
+function joinData(driverId, changes) {
+  return { driverId, seats: 1, note: '', name: '乘客', contact: 'wx_pax1', ...changes }
+}
+async function leave(driver) {
+  const waiting = await driver('arrive')
+  for (const p of waiting.peers) await driver('boarded', { peerId: p.id })
+  return driver('depart')
 }
 
-test('访客只能查看行程统计，非校内邮箱和发信失败都不能登录', async () => {
+test('访客只能查看发车统计，非校内邮箱和发信失败都不能登录', async () => {
   const d = device()
   const state = await d()
   assert.equal(state.user, null)
-  assert.deepEqual(state.counts, { driver: 0, passenger: 0 })
-  for (const route of ['rides', 'profile', 'location', 'messages', 'cancel', 'complete', 'board', 'request', 'respond', 'arrive', 'boarded', 'depart', 'unpair']) await d(route, {}, 401)
+  assert.deepEqual(state.counts, { driver: 0 })
+  for (const route of ['rides', 'join', 'profile', 'location', 'messages', 'cancel', 'complete', 'board', 'arrive', 'boarded', 'depart', 'unpair']) {
+    await d(route, {}, 401)
+  }
   for (const email of ['a@example.org', 'a@sjtu.edu.cn.org', '@sjtu.edu.cn', 'a@sjtu.edu.cn,b@sjtu.edu.cn']) {
     await d('auth/code', { email }, 400)
   }
@@ -144,12 +157,12 @@ test('资料和行程跨设备同步，退出仅撤销当前会话，过期后�
   t.mock.timers.tick(minute)
   const other = await login(email)
   assert.deepEqual((await other()).user, { email, ...profile })
-  const { ride } = await d('rides', trip('driver'))
+  const { ride } = await d('rides', trip())
   assert.deepEqual((await other()).ride, ride)
-  await other('rides', trip('passenger'), 409)
+  await other('rides', trip(), 409)
   await other('profile', profile, 409)
   await other('cancel')
-  const next = await other('rides', trip('driver'))
+  const next = await other('rides', trip())
   for (const route of ['location', 'complete', 'cancel']) await d(route, { clear: true }, 409)
   assert.deepEqual((await other()).ride, next.ride)
   assert.equal((await d('auth/logout')).user, null)
@@ -162,7 +175,7 @@ test('资料和行程跨设备同步，退出仅撤销当前会话，过期后�
   await other('profile', profile, 401)
 })
 
-test('仅允许同源写入，校验输入，不对外提供源码、数据库或会话标识', async () => {
+test('禁止乘客发布行程，旧申请接口已下线，仅允许同源写入和合法输入', async () => {
   for (const site of ['', 'https://elsewhere.invalid']) {
     const res = await http(origin + '/api/rides', { method: 'POST', headers: { origin: site } })
     assert.equal(res.status, 403)
@@ -171,102 +184,89 @@ test('仅允许同源写入，校验输入，不对外提供源码、数据库�
     assert.equal((await http(origin + path)).status, 404)
   }
   const d = await login()
+  await d('rides', trip({ role: 'passenger' }), 400)
+  await d('request', {}, 404)
+  await d('respond', {}, 404)
   for (const changes of [
     { role: 'unknown' }, { seats: 5 }, { seats: 1.5 }, { to: from },
-    { from: { ...from, lat: 91 } }, { contact: ' ' }, { departAt: Date.now() - 3 * minute }
-  ]) await d('rides', trip('driver', changes), 400)
-  const own = await d('rides', trip('driver', { owner: 'fake', location: from }))
+    { from: { ...from, lat: 91 } }, { from: { ...from, lng: 120 } },
+    { contact: ' ' }, { departAt: Date.now() - 3 * minute }
+  ]) await d('rides', trip(changes), 400)
+  const own = await d('rides', trip({ owner: 'fake', location: from }))
   assert.equal(own.ride.owner, undefined)
   assert.equal(own.ride.location, null)
-  await d('rides', trip('driver'), 409)
+  await d('rides', trip(), 409)
+  await d('join', joinData(own.ride.id), 409)
   await d('location', from, 409)
   await d('cancel')
 })
 
-async function confirm(driver, passenger) {
-  const id = (await driver()).ride.id
-  const pending = await passenger('request', { peerId: id })
-  const requestId = pending.requests.find(r => r.peer.id === id).id
-  return driver('respond', { requestId, decision: 'accept' })
-}
-
-async function leave(driver) {
-  const waiting = await driver('arrive')
-  for (const p of waiting.peers) await driver('boarded', { peerId: p.id })
-  return driver('depart')
-}
-
-test('按方向、时间、两端距离和整组人数推荐，确认后共享，取消后重新申请', async () => {
+test('乘客在发车大厅主动上车并跟随车主行程，支持下车释放座位与位置隔离', async () => {
   const [driver, a, b, c, stranger] = await Promise.all([login(), login(), login(), login(), login()])
-  await a('rides', trip('passenger', { seats: 2, from: { ...from, lat: 31.022 }, departAt: Date.now() + 15 * minute }))
-  await driver('rides', trip('driver', { seats: 3, contact: 'driver-only' }))
-  const first = await confirm(driver, a)
-  assert.equal(first.remainingSeats, 1)
-  assert.equal(first.peers.length, 1)
+  const car = await driver('rides', trip({ seats: 3, contact: 'driver-only' }))
+  const first = await a('join', joinData(car.ride.id, { seats: 2, note: '带行李' }))
+  assert.equal(first.ride.role, 'passenger')
+  assert.deepEqual(first.ride.from, car.ride.from)
+  assert.deepEqual(first.ride.to, car.ride.to)
+  assert.equal(first.ride.departAt, car.ride.departAt)
+  assert.equal(first.ride.note, '带行李')
+  assert.equal(first.peers[0].contact, 'driver-only')
   assert.doesNotMatch(JSON.stringify(first.peers), /@sjtu\.edu\.cn|owner|session|shareKey/i)
-  assert.equal((await a()).peers[0].contact, 'driver-only')
-  const second = await b('rides', trip('passenger'))
-  await confirm(driver, b)
+  assert.equal((await driver()).remainingSeats, 1)
+  await c('join', joinData(car.ride.id, { seats: 2 }), 409)
+  const second = await b('join', joinData(car.ride.id, { seats: 1 }))
   assert.equal((await driver()).remainingSeats, 0)
-  assert.deepEqual((await c('rides', trip('passenger'))).counts, { driver: 0, passenger: 1 })
+  assert.deepEqual((await c()).counts, { driver: 0 })
+  await c('join', joinData(car.ride.id), 409)
   const shared = await driver('location', from)
   assert.equal((await a()).peers[0].location.lat, from.lat)
   assert.ok(shared.ride.location.updatedAt)
-  const point = { ...to, rideId: second.ride.id, driverId: first.ride.id }
+  const point = { ...to, rideId: second.ride.id, driverId: car.ride.id }
   await b('location', point)
   assert.equal((await driver()).peers[1].location.lat, to.lat)
   assert.equal((await a()).peers.length, 1)
-  for (const d of [c, stranger]) assert.deepEqual((await d()).peers, [])
+  assert.deepEqual((await stranger()).peers, [])
   await driver('location', { clear: true, rideId: second.ride.id }, 409)
-  await driver('location', { clear: true, rideId: first.ride.id })
+  await driver('location', { clear: true, rideId: car.ride.id })
   assert.equal((await driver()).ride.locationOff, true)
-  await driver('location', { ...from, rideId: first.ride.id }, 409)
+  await driver('location', { ...from, rideId: car.ride.id }, 409)
   assert.equal((await a()).peers[0].location, null)
   assert.equal((await b()).ride.location.lat, to.lat)
   await b('cancel')
-  assert.equal((await c()).peers.length, 0)
-  await confirm(driver, c)
+  assert.equal((await b()).ride, null)
+  assert.equal((await driver()).remainingSeats, 1)
+  await c('join', joinData(car.ride.id, { seats: 1 }))
   await a('complete', {}, 409)
   await a('cancel')
-  for (const changes of [
-    { from: to, to: from }, { to: { ...to, lat: 31.05 } }, { from: { ...from, lat: 31.01 } },
-    { departAt: Date.now() + 16 * minute }, { seats: 3 }
-  ]) {
-    assert.deepEqual((await stranger('rides', trip('passenger', changes))).suggestions, [])
-    await stranger('request', { peerId: first.ride.id }, 409)
-    await stranger('cancel')
-  }
   await leave(driver)
   await driver('complete')
   assert.equal((await c()).ride, null)
-  assert.ok(!(await driver('rides', trip('driver'))).ride.locationOff)
+  assert.ok(!(await driver('rides', trip())).ride.locationOff)
   await driver('cancel')
 })
 
-test('并发确认不会超售，取消司机后清除定位，重新确认和到期清理', async t => {
+test('并发上车不会超售，取消发车释放已上车乘客并清除定位，到期清理', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
   const [driver, other, a, b] = await Promise.all([login(), login(), login(), login()])
-  const car = await driver('rides', trip('driver'))
-  const states = await Promise.all([a, b].map(d => d('rides', trip('passenger', {targetId: car.ride.id}))))
-  const ids = states.map(s => s.requests[0].id)
-  const responses = await Promise.all(ids.map(requestId => driver('respond', { requestId, decision: 'accept' }, [200, 409])))
+  const car = await driver('rides', trip())
+  const responses = await Promise.all([a, b].map(d => d('join', joinData(car.ride.id), [200, 409])))
   assert.equal(responses.filter(r => !r.error).length, 1)
   assert.equal(responses.filter(r => r.error).length, 1)
   assert.equal((await driver()).remainingSeats, 0)
-  const matched = (await a()).peers.length ? a : b
+  const matched = (await a()).ride ? a : b
   const shared = { ...from, driverId: car.ride.id }
   await matched('location', shared)
   t.mock.timers.tick(6 * minute)
   assert.equal((await driver()).peers[0].location, null)
   await matched('location', shared)
-  await other('rides', trip('driver', { seats: 2 }))
+  const secondCar = await other('rides', trip({ seats: 2 }))
   await driver('cancel')
+  assert.equal((await matched()).ride, null)
   assert.equal((await other()).peers.length, 0)
-  assert.equal((await matched()).ride.location, null)
-  await confirm(other, a)
-  await confirm(other, b)
+  await a('join', joinData(secondCar.ride.id))
+  await b('join', joinData(secondCar.ride.id))
   await matched('location', shared, 409)
-  await driver('rides', trip('driver'))
+  await driver('rides', trip())
   t.mock.timers.tick(16 * minute)
   assert.equal((await driver()).ride, null)
   assert.equal((await other()).peers.length, 2)
@@ -274,30 +274,28 @@ test('并发确认不会超售，取消司机后清除定位，重新确认和�
   for (const d of [other, a, b]) assert.equal((await d()).ride, null)
 })
 
-test('短途反向行程不配对，地图范围外的坐标不能发布', async () => {
-  const driver = await login()
-  const rider = await login()
-  const near = { ...to, lat: 31.021 }
-  await driver('rides', trip('driver', { from: { ...from, lng: 120 } }), 400)
-  await driver('rides', trip('driver', { to: near }))
-  const reverse = await rider('rides', trip('passenger', { from: near, to: from }))
-  assert.deepEqual(reverse.suggestions, [])
-  await rider('cancel')
-  const same = await rider('rides', trip('passenger', { to: near }))
-  assert.equal(same.suggestions.length, 1)
-  await confirm(driver, rider)
-  await leave(driver)
-  await driver('complete')
+test('清理旧版本遗留的无车主乘客行程', async () => {
+  const pax = await login()
+  await pax('profile', { name: '旧乘客', contact: 'wx_old' })
+  const db = new DatabaseSync(process.env.DB_PATH)
+  try {
+    const owner = db.prepare('SELECT id FROM accounts WHERE email = ?').get((await pax()).user.email).id
+    db.prepare('INSERT INTO flow_rides(owner, trip, shareKey) VALUES (?, ?, ?)').run(
+      owner,
+      JSON.stringify({ role: 'passenger', from, to, departAt: Date.now() + 30 * minute, seats: 1, name: '旧乘客', contact: 'wx_old' }),
+      '0123456789abcdef0123456789abcdef'
+    )
+  } finally { db.close() }
+  assert.equal((await pax()).ride, null)
+  assert.deepEqual((await pax('board')).items, [])
 })
 
-test('车主与每组乘客双向私聊，其他乘客和未匹配用户不能读写', async t => {
+test('车主与每组乘客双向私聊，其他乘客和未上车用户不能读写', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
   const [driver, a, b, other] = await Promise.all([login(), login(), login(), login()])
-  const driverId = (await driver('rides', trip('driver', { seats: 2 }))).ride.id
-  const aId = (await a('rides', trip('passenger'))).ride.id
-  const bId = (await b('rides', trip('passenger'))).ride.id
-  await confirm(driver, a)
-  await confirm(driver, b)
+  const driverId = (await driver('rides', trip({ seats: 2 }))).ride.id
+  const aId = (await a('join', joinData(driverId))).ride.id
+  const bId = (await b('join', joinData(driverId))).ride.id
   const toA = { rideId: driverId, peerId: aId, text: ' 在北门等 ' }
   const reply = { rideId: aId, peerId: driverId, text: '收到' }
   await driver('messages', { ...toA, peerId: null }, 400)
@@ -316,37 +314,29 @@ test('车主与每组乘客双向私聊，其他乘客和未匹配用户不能�
   await b('messages', { ...reply, rideId: bId, peerId: aId }, 409)
   await b('messages', reply, 409)
   await other('messages', toA, 409)
-  const otherId = (await other('rides', trip('driver'))).ride.id
+  const otherId = (await other('rides', trip())).ride.id
   assert.deepEqual((await other()).peers, [])
   await other('messages', { ...toA, rideId: otherId }, 409)
   await driver('cancel')
-  await confirm(other, a)
+  await a('join', joinData(otherId))
   assert.deepEqual((await other()).peers[0].messages, [])
   await a('messages', reply, 409)
-  await driver('rides', trip('driver'))
-  await driver('messages', toA, 409)
-  await confirm(driver, b)
   await leave(other)
   await other('complete')
-  await leave(driver)
-  await driver('complete')
 })
 
-test('每组对话只保留最近 50 条，取消后重新配对不继承旧消息', async () => {
+test('每组对话只保留最近 50 条，下车后重新上车不继承旧消息', async () => {
   const [driver, a, b] = await Promise.all([login(), login(), login()])
-  const rideId = (await driver('rides', trip('driver', { seats: 2 }))).ride.id
-  const peerId = (await a('rides', trip('passenger'))).ride.id
-  const bId = (await b('rides', trip('passenger'))).ride.id
-  await confirm(driver, a)
-  await confirm(driver, b)
+  const rideId = (await driver('rides', trip({ seats: 2 }))).ride.id
+  const peerId = (await a('join', joinData(rideId))).ride.id
+  const bId = (await b('join', joinData(rideId))).ride.id
   await b('messages', { rideId: bId, peerId: rideId, text: '好'.repeat(300) })
   for (let i = 0; i <= 50; i++) await driver('messages', { rideId, peerId, text: String(i) })
   const messages = (await a()).peers[0].messages
   assert.deepEqual(messages.map(m => m.text), Array.from({ length: 50 }, (_, i) => String(i + 1)))
   assert.equal((await b()).peers[0].messages.length, 1)
   await a('cancel')
-  await a('rides', trip('passenger'))
-  await confirm(driver, a)
+  await a('join', joinData(rideId))
   assert.deepEqual((await a()).peers[0].messages, [])
   await a('messages', { rideId: peerId, peerId: rideId, text: '旧行程' }, 409)
   await leave(driver)
@@ -367,7 +357,7 @@ test('同一来源的不同邮箱共用每小时 30 次的发送限额', async t
   await clients[1]('auth/code', request)
 })
 
-test('多端登录同步私聊与停止共享，退出和重新配对后不串消息', async t => {
+test('多端登录同步私聊与停止共享，退出和重新上车后不串消息', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
   const email = 'multidevice@sjtu.edu.cn'
   const [driver, phone] = await Promise.all([login(), login(email)])
@@ -375,11 +365,9 @@ test('多端登录同步私聊与停止共享，退出和重新配对后不串�
     from: { name: '北区博士生公寓南门', lat: 31.041933, lng: 121.430890 },
     to: { name: '闵行校区东大门', lat: 31.030739, lng: 121.443637 }
   }
-  const passenger = await phone('rides', trip('passenger', route))
-  assert.deepEqual(passenger.peers, [])
+  const car = await driver('rides', trip(route))
   t.mock.timers.tick(minute)
-  const car = await driver('rides', trip('driver', route))
-  await confirm(driver, phone)
+  const passenger = await phone('join', joinData(car.ride.id))
   const point = { ...route.from, driverId: car.ride.id }
   const note = { peerId: car.ride.id, text: '南门见' }
   await phone('location', point)
@@ -408,30 +396,27 @@ test('多端登录同步私聊与停止共享，退出和重新配对后不串�
   await laptop('messages', note, 401)
   await laptop('location', point, 401)
   await driver('cancel')
-  await driver('rides', trip('driver', route))
-  await confirm(driver, phone)
-  const rematched = await phone()
-  assert.equal(rematched.ride.locationOff, true)
+  const secondCar = await driver('rides', trip(route))
+  const rematched = await phone('join', joinData(secondCar.ride.id))
+  assert.equal(rematched.canShareLocation, true)
   assert.deepEqual(rematched.peers[0].messages, [])
   await phone('messages', note, 409)
-  const newDriver = rematched.peers[0].id
-  await phone('location', { ...point, driverId: newDriver }, 409)
-  await phone('messages', { ...note, peerId: newDriver })
+  await phone('location', { ...point, driverId: secondCar.ride.id })
+  await phone('messages', { ...note, peerId: secondCar.ride.id })
   assert.equal((await driver()).peers[0].messages.length, 1)
   await leave(driver)
   await driver('complete')
   assert.equal((await phone()).ride, null)
 })
 
-test('定位只跟随发布行程的会话，其他设备可聊天和停止，登出不会转移共享权', async t => {
+test('定位只跟随发车或上车的会话，其他设备可聊天和停止，登出不会转移共享权', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
   const email = 'driver-device@sjtu.edu.cn'
   const [phone, passenger] = await Promise.all([login(email), login()])
   t.mock.timers.tick(minute)
   const laptop = await login(email)
-  const published = await phone('rides', trip('driver'))
-  await passenger('rides', trip('passenger'))
-  await confirm(phone, passenger)
+  const published = await phone('rides', trip())
+  await passenger('join', joinData(published.ride.id))
   const peerId = (await phone()).peers[0].id
   assert.equal((await laptop()).canShareLocation, false)
   await laptop('location', to, 403)
@@ -453,9 +438,8 @@ test('定位只跟随发布行程的会话，其他设备可聊天和停止，�
   await tablet('location', from, 409)
   await leave(tablet)
   await tablet('complete')
-  await tablet('rides', trip('driver'))
-  await passenger('rides', trip('passenger'))
-  await confirm(tablet, passenger)
+  const next = await tablet('rides', trip())
+  await passenger('join', joinData(next.ride.id))
   assert.equal((await tablet()).canShareLocation, true)
   await tablet('location', from)
   await leave(tablet)
@@ -467,9 +451,8 @@ test('发布设备登录失效后，查看者不能再看到失效前的位置',
   const driver = await login()
   t.mock.timers.tick(30 * 86400000 - minute)
   const passenger = await login()
-  await driver('rides', trip('driver'))
-  await passenger('rides', trip('passenger'))
-  await confirm(driver, passenger)
+  const car = await driver('rides', trip())
+  await passenger('join', joinData(car.ride.id))
   await driver('location', from)
   assert.equal((await passenger()).peers[0].location.lat, from.lat)
   t.mock.timers.tick(minute)
@@ -480,63 +463,13 @@ test('发布设备登录失效后，查看者不能再看到失效前的位置',
   assert.equal((await passenger()).counts.driver, 0)
 })
 
-test('申请不占座，不能自己批准，未同意前没有通信或定位权限', async () => {
-  const [d, p, stranger] = await Promise.all([login(), login(), login()])
-  const car = await d('rides', trip('driver', { seats: 2, contact: 'wx_driver', note: '私密车牌' }))
-  const group = await p('rides', trip('passenger', { seats: 2 }))
-  assert.deepEqual(group.peers, [])
-  assert.equal(group.canShareLocation, false)
-  assert.equal(group.suggestions[0].id, car.ride.id)
-  assert.doesNotMatch(JSON.stringify(group), /wx_driver|私密车牌/)
-  const pending = await p('request', { peerId: car.ride.id })
-  const id = pending.requests[0].id
-  assert.equal((await d()).remainingSeats, 2)
-  await p('request', { peerId: car.ride.id }, 409)
-  await p('respond', { requestId: id, decision: 'accept' }, 409)
-  await stranger('respond', { requestId: id, decision: 'accept' }, 409)
-  await p('messages', { peerId: car.ride.id, text: '你好' }, 409)
-  await p('location', { ...from, driverId: car.ride.id }, 409)
-  const accepted = await d('respond', { requestId: id, decision: 'accept' })
-  assert.equal(accepted.remainingSeats, 0)
-  assert.equal((await p()).peers[0].contact, 'wx_driver')
-  await d('respond', { requestId: id, decision: 'accept' }, 409)
-  await p('cancel')
-  assert.equal((await d()).remainingSeats, 2)
-  await d('cancel')
-})
-
-test('车主邀请、撤回、超时、婉拒及重复申请', async t => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
-  const [d, p] = await Promise.all([login(), login()])
-  const tomorrow = { departAt: Date.now() + 86400000 }
-  const { ride } = await p('rides', trip('passenger', tomorrow))
-  await d('rides', trip('driver', tomorrow))
-  const invite = async () => (await d('request', { peerId: ride.id })).requests[0].id
-  const first = await invite()
-  await p('respond', { requestId: first, decision: 'withdraw' }, 409)
-  await d('respond', { requestId: first, decision: 'withdraw' })
-  const second = await invite()
-  t.mock.timers.tick(10 * minute)
-  await p('respond', { requestId: second, decision: 'accept' }, 409)
-  assert.equal((await p()).requests.length, 0)
-  const third = await invite()
-  await p('respond', { requestId: third, decision: 'decline' })
-  assert.deepEqual((await d()).suggestions, [])
-  await d('request', { peerId: ride.id }, 409)
-  await p('cancel')
-  await d('cancel')
-})
-
-test('提前六小时确认预约即可双向共享位置，出发前十分钟才可报到，解除后清除位置', async t => {
+test('提前六小时预约车次上车即可双向共享位置，发车前十分钟才可报到，请下车后清除位置', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
   const [d, p] = await Promise.all([login(), login()])
   const later = { departAt: Date.now() + 360 * minute }
-  const driver = await d('rides', trip('driver', later))
-  const group = await p('rides', trip('passenger', later))
-  const r = await d('request', { peerId: group.ride.id })
-  assert.equal(r.canShareLocation, false)
+  const driver = await d('rides', trip(later))
   await d('location', from, 409)
-  const yes = await p('respond', { requestId: r.requests[0].id, decision: 'accept' })
+  const yes = await p('join', joinData(driver.ride.id))
   assert.equal(yes.canShareLocation, true)
   assert.equal(yes.arrivalReady, false)
   assert.equal((await d()).canShareLocation, true)
@@ -554,27 +487,22 @@ test('提前六小时确认预约即可双向共享位置，出发前十分钟�
   await p('location', { ...from, driverId: driver.ride.id })
   await d('arrive')
   await p('arrive')
-  await d('unpair', { peerId: group.ride.id })
-  for (const x of [d, p]) {
-    const s = await x()
-    assert.deepEqual(s.peers, [])
-    assert.equal(s.canShareLocation, false)
-    assert.equal(s.ride.location, null)
-    assert.equal(s.ride.phase, 'open')
-  }
-  await p('cancel')
+  await d('unpair', { peerId: yes.ride.id })
+  const driverAfter = await d()
+  assert.deepEqual(driverAfter.peers, [])
+  assert.equal(driverAfter.canShareLocation, false)
+  assert.equal(driverAfter.ride.location, null)
+  assert.equal(driverAfter.ride.phase, 'open')
+  assert.equal((await p()).ride, null)
   await d('cancel')
 })
 
-test('逐组确认上车，出发后禁止补位，乘客分批完成只统计一次且不保存行程隐私', async t => {
+test('逐组确认上车，发车后禁止补位，乘客分批完成只统计一次且不保存行程隐私', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
   const [d, a, b, c] = await Promise.all([login(), login(), login(), login()])
-  const car = await d('rides', trip('driver', { seats: 4 }))
-  const group = await a('rides', trip('passenger', { seats: 2 }))
-  const single = await b('rides', trip('passenger'))
-  await confirm(d, a)
-  await confirm(d, b)
-  await c('rides', trip('passenger', { targetId: car.ride.id }))
+  const car = await d('rides', trip({ seats: 4 }))
+  const group = await a('join', joinData(car.ride.id, { seats: 2 }))
+  const single = await b('join', joinData(car.ride.id, { seats: 1 }))
   await d('depart', {}, 409)
   await a('boarded', {}, 409)
   await d('arrive')
@@ -584,20 +512,18 @@ test('逐组确认上车，出发后禁止补位，乘客分批完成只统计�
   const departed = await d('depart')
   assert.equal(departed.ride.phase, 'departed')
   assert.equal(departed.share, null)
-  assert.equal((await c()).requests.length, 0)
+  await c('join', joinData(car.ride.id), 409)
   await b('cancel', {}, 409)
   await d('unpair', { peerId: group.ride.id }, 409)
   await d('cancel', {}, 409)
   t.mock.timers.tick(6 * minute)
   await a('complete')
   await a('complete', { rideId: group.ride.id }, 409)
-  await c('request', { peerId: car.ride.id }, 409)
-  assert.deepEqual((await c()).suggestions, [])
   assert.equal((await d()).peers.length, 1)
   await d('complete')
   await d('complete', { rideId: car.ride.id }, 409)
   assert.equal((await b()).ride, null)
-  const db = new DatabaseSync(process.env.DB_PATH, {readOnly:true})
+  const db = new DatabaseSync(process.env.DB_PATH, { readOnly: true })
   try {
     const rows = db.prepare('SELECT * FROM ride_history WHERE driverRide = ?').all(car.ride.id)
     assert.equal(rows.length, 2)
@@ -607,13 +533,12 @@ test('逐组确认上车，出发后禁止补位，乘客分批完成只统计�
     assert.ok(trips >= 1 && people >= 3)
     assert.equal(colas, 0)
   } finally { db.close() }
-  await c('cancel')
 })
 
-test('广场和分享摘要不含个人信息，满座、取消、过期与已出发链接不可申请', async t => {
+test('发车大厅和分享摘要不含个人信息，满座、取消、过期与已发车链接不可上车', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
   const [d, p, stranger] = await Promise.all([login(), login(), login()])
-  const { share, ride } = await d('rides', trip('driver', {
+  const { share, ride } = await d('rides', trip({
     from: { ...from, name: '私宅门牌' }, contact: 'wx_private', name: '私密姓名', note: '车牌'
   }))
   assert.match(share.key, /^[a-f0-9]{32}$/)
@@ -623,120 +548,53 @@ test('广场和分享摘要不含个人信息，满座、取消、过期与已�
   assert.equal(board.items.length, 1)
   assert.doesNotMatch(JSON.stringify(board), /私宅|私密|wx_private|车牌|@sjtu|lat"|lng"|location|key"|contact/)
   assert.equal((await p('board', link)).items[0].id, ride.id)
-  const req = await p('rides', trip('passenger', {targetId:ride.id}))
-  await d('respond', { requestId: req.requests[0].id, decision:'accept' })
+  await p('join', joinData(ride.id))
   assert.equal((await stranger('board', link)).items[0].reason, '已满座')
   assert.deepEqual((await stranger('board')).items, [])
-  await stranger('rides', trip('passenger', {targetId:ride.id}), 409)
+  await stranger('join', joinData(ride.id), 409)
   assert.equal((await stranger()).ride, null)
   await leave(d)
-  assert.equal((await stranger('board', link)).items[0].reason, '已出发')
+  assert.equal((await stranger('board', link)).items[0].reason, '已发车')
   await d('complete')
   assert.deepEqual((await stranger('board', link)).items, [])
-  const two = await d('rides', trip('driver'))
+  const two = await d('rides', trip())
   await d('cancel')
-  assert.deepEqual((await p('board', {key:two.share.key})).items, [])
-  const three = await d('rides', trip('driver'))
+  assert.deepEqual((await p('board', { key: two.share.key })).items, [])
+  const three = await d('rides', trip())
   t.mock.timers.tick(16 * minute)
-  assert.deepEqual((await p('board', {key:three.share.key})).items, [])
+  assert.deepEqual((await p('board', { key: three.share.key })).items, [])
 })
 
-test('优先推荐两端 150 米内的同向行程，800 米外需另选，空座不足不拆组', async () => {
-  const [near, far, beyond, p] = await Promise.all([login(), login(), login(), login()])
-  const fromGate = lat => trip('driver', {seats:2,from:{...from,lat}})
-  const f = await far('rides', fromGate(31.026))
-  const n = await near('rides', {...fromGate(31.021),departAt:Date.now()+14*minute})
-  const x = await beyond('rides', fromGate(31.028))
-  const rider = await p('rides', trip('passenger', {seats:2}))
-  assert.deepEqual(rider.suggestions.map(item=>[item.id,item.near]), [[n.ride.id,true],[f.ride.id,false]])
-  await p('request', {peerId:x.ride.id}, 409)
-  await beyond('cancel')
-  const small = await beyond('rides',trip('driver'))
-  await p('request',{peerId:small.ride.id},409)
-  await Promise.all([near,far,beyond,p].map(user=>user('cancel')))
-})
-
-test('起终点各自最多偏差 800 米，广场、分享、申请和确认使用同一限制', async () => {
-  const [driver, passenger] = await Promise.all([login(), login()])
-  const { ride, share } = await driver('rides', trip('driver'))
-  const north = (point, meters) => ({ ...point, lat: point.lat + meters * 180 / (6371000 * Math.PI) })
-  for (const outside of [{ from: north(from, 801) }, { to: north(to, 801) }]) {
-    const posted = await passenger('rides', trip('passenger', outside))
-    assert.deepEqual(posted.suggestions, [])
-    const listing = (await passenger('board')).items.find(r => r.id === ride.id)
-    assert.match(listing.reason, /800 米/)
-    assert.equal((await passenger('request', { peerId: ride.id }, 409)).error, listing.reason)
-    await passenger('cancel')
+test('发车必须填写车辆并规范车牌，车辆信息仅向已上车乘客展示', async () => {
+  const [d, p, other] = await Promise.all([login(), login(), login()])
+  const vehicle = { plate: '沪AD67890', color: '珍珠白' }
+  const privateFields = /沪AD67890|珍珠白|"vehicle"/
+  for (const bad of [null, undefined, {}, { ...vehicle, plate: 'A12345' }, { ...vehicle, plate: '沪A<script>' },
+    { ...vehicle, plate: '沪A1234567' }, { ...vehicle, color: ' ' }, { ...vehicle, color: '<img>' }, { ...vehicle, color: 1 }]) {
+    await d('rides', trip({ vehicle: bad }), 400)
   }
-  const atLimit = { from: north(from, 800), to: north(to, 800) }
-  const posted = await passenger('rides', trip('passenger', atLimit))
-  assert.equal(posted.suggestions[0]?.id, ride.id)
-  assert.equal(posted.suggestions[0].near, false)
-  assert.ok(!(await passenger('board', { key: share.key })).items[0].reason)
-  assert.equal((await confirm(driver, passenger)).remainingSeats, 0)
-  await passenger('cancel')
-  await driver('cancel')
-})
-
-test('一名乘客同时申请两辆车，首个确认生效，车主取消后不能继承早先申请', async () => {
-  const [d, other, p] = await Promise.all([login(),login(),login()])
-  const car = await d('rides',trip('driver'))
-  const car2 = await other('rides',trip('driver'))
-  await p('rides',trip('passenger'))
-  const first = (await p('request',{peerId:car.ride.id})).requests[0]
-  const second = (await p('request',{peerId:car2.ride.id})).requests[1]
-  await other('respond',{requestId:second.id,decision:'accept'})
-  assert.deepEqual((await d()).requests,[])
-  await d('respond',{requestId:first.id,decision:'accept'},409)
-  await other('cancel')
-  await d('respond',{requestId:first.id,decision:'accept'},409)
-  assert.deepEqual((await p()).peers,[])
-  await d('cancel')
-  await p('cancel')
-})
-
-test('发布车主行程必须填写车辆，规范普通与新能源号牌，乘客无法冒充车主填车牌', async () => {
-  const d = await login()
-  const vehicle = { plate:'沪A12345', color:'蓝色' }
-  for (const bad of [null, undefined, {}, {...vehicle,plate:'A12345'}, {...vehicle,plate:'沪A<script>'},
-    {...vehicle,plate:'沪A1234567'}, {...vehicle,color:' '}, {...vehicle,color:'<img>'}, {...vehicle,color:1}]) {
-    await d('rides', trip('driver',{ vehicle:bad }), 400)
-  }
-  for (const [plate, expected] of [[' 沪ａ·１２３４５ ', '沪A12345'], ['苏b d12345','苏BD12345']]) {
-    const state = await d('rides', trip('driver',{ vehicle:{plate,color:' 蓝色 ',extra:'忽略'} }))
-    assert.deepEqual(state.ride.vehicle, {plate:expected, color:'蓝色'})
+  for (const [plate, expected] of [[' 沪ａ·１２３４５ ', '沪A12345'], ['苏b d12345', '苏BD12345']]) {
+    const state = await d('rides', trip({ vehicle: { plate, color: ' 蓝色 ', extra: '忽略' } }))
+    assert.deepEqual(state.ride.vehicle, { plate: expected, color: '蓝色' })
     assert.ok(!('vehicle' in state.user))
     await d('cancel')
   }
-  const passenger = await d('rides', trip('passenger',{ vehicle }))
-  assert.ok(!('vehicle' in passenger.ride))
-  await d('cancel')
-})
-
-test('车辆只给车主和已确认乘客，申请、广场、分享、解除和历史均不返回', async () => {
-  const [d,p,other] = await Promise.all([login(),login(),login()])
-  const vehicle = {plate:'沪AD67890',color:'珍珠白'}
-  const privateFields = /沪AD67890|珍珠白|"vehicle"/
-  const car = await d('rides',trip('driver',{vehicle,seats:2}))
-  const posted = await p('rides',trip('passenger'))
-  const waiting = await p('request',{peerId:car.ride.id})
-  for (const item of [car.share,posted,waiting,await other('board'),await p('board',{key:car.share.key})]) {
-    assert.doesNotMatch(JSON.stringify(item),privateFields)
+  const car = await d('rides', trip({ vehicle, seats: 2 }))
+  for (const item of [car.share, await other('board'), await p('board', { key: car.share.key })]) {
+    assert.doesNotMatch(JSON.stringify(item), privateFields)
   }
-  await d('respond',{requestId:waiting.requests[0].id,decision:'accept'})
-  assert.deepEqual((await p()).peers[0].vehicle,vehicle)
-  assert.doesNotMatch(JSON.stringify(await other('board')),privateFields)
-  await d('unpair',{peerId:posted.ride.id})
-  assert.doesNotMatch(JSON.stringify(await p()),privateFields)
-  await p('cancel')
-  await other('rides',trip('passenger'))
-  await confirm(d,other)
+  const joined = await p('join', joinData(car.ride.id))
+  assert.deepEqual(joined.peers[0].vehicle, vehicle)
+  assert.doesNotMatch(JSON.stringify(await other('board')), privateFields)
+  await d('unpair', { peerId: joined.ride.id })
+  assert.doesNotMatch(JSON.stringify(await p()), privateFields)
+  await other('join', joinData(car.ride.id))
   await leave(d)
   await other('complete')
   await d('complete')
-  for (const client of [other,d]) {
-    assert.doesNotMatch(JSON.stringify(await client()),privateFields)
-    assert.doesNotMatch(JSON.stringify(await client('history')),privateFields)
+  for (const client of [other, d]) {
+    assert.doesNotMatch(JSON.stringify(await client()), privateFields)
+    assert.doesNotMatch(JSON.stringify(await client('history')), privateFields)
   }
 })
 
@@ -746,11 +604,9 @@ test('历史仅本人可读，乘客分组完成后立即可见，车主结束�
   const empty = { items: [], hasMore: false }
   await device()('history', {}, 401)
   assert.deepEqual(await other('history'), empty)
-  await driver('rides', trip('driver', { seats: 4 }))
-  await a('rides', trip('passenger', { seats: 2 }))
-  await b('rides', trip('passenger'))
-  await confirm(driver, a)
-  await confirm(driver, b)
+  const car = await driver('rides', trip({ seats: 4 }))
+  await a('join', joinData(car.ride.id, { seats: 2 }))
+  await b('join', joinData(car.ride.id, { seats: 1 }))
   await driver('arrive')
   await a('boarded')
   await b('boarded')
@@ -768,32 +624,31 @@ test('历史仅本人可读，乘客分组完成后立即可见，车主结束�
   assert.deepEqual(await driver('history'), { items: [{ role: 'driver', seats: 3, completedAt: first + minute }], hasMore: false })
   assert.deepEqual(await other('history', { owner: 1, account: 1 }), empty)
   await other('history', {}, 409, 'someone@sjtu.edu.cn')
-  await other('rides', trip('passenger'))
-  await other('cancel')
+  await other('join', joinData(car.ride.id), 409)
   assert.deepEqual(await other('history'), empty)
   await a('auth/logout')
   await a('history', {}, 401)
 })
 
 test('历史按时间倒序，身份切换和同一时刻的多条记录分页稳定', async () => {
-  const [me,peer] = await Promise.all([login(), login()])
-  await me('profile',{name:'小禾',contact:'wx_he11'})
-  await peer('profile',{name:'阿远',contact:'wx_yuan1'})
+  const [me, peer] = await Promise.all([login(), login()])
+  await me('profile', { name: '小禾', contact: 'wx_he11' })
+  await peer('profile', { name: '阿远', contact: 'wx_yuan1' })
   const db = new DatabaseSync(process.env.DB_PATH)
   const start = Date.now()
   try {
     const id = email => db.prepare('SELECT id FROM accounts WHERE email=?').get(email).id
     const a = id((await me()).user.email), b = id((await peer()).user.email)
     const add = db.prepare('INSERT INTO ride_history(passengerRide,driverRide,driverAccount,passengerAccount,seats,completedAt) VALUES (?,?,?,?,?,?)')
-    for(let i=0;i<11;i++)add.run(10001+2*i,10000+2*i,...(i%2?[b,a]:[a,b]),i%4+1,start+Math.floor(i/2))
+    for (let i = 0; i < 11; i++) add.run(10001 + 2 * i, 10000 + 2 * i, ...(i % 2 ? [b, a] : [a, b]), i % 4 + 1, start + Math.floor(i / 2))
   } finally { db.close() }
   const first = await me('history')
-  assert.equal(first.hasMore,true)
-  assert.equal(first.items.length,10)
-  const next = await me('history',{offset:10})
-  assert.equal(next.hasMore,false)
-  const all = [...first.items,...next.items]
-  assert.equal(all.length,11)
-  for(let i=0;i<11;i++)assert.deepEqual(all[10-i], {role:i%2?'passenger':'driver',seats:i%4+1,completedAt:start+Math.floor(i/2)})
-  for(const offset of [-1,0.1,'1',null])await me('history',{offset},400)
+  assert.equal(first.hasMore, true)
+  assert.equal(first.items.length, 10)
+  const next = await me('history', { offset: 10 })
+  assert.equal(next.hasMore, false)
+  const all = [...first.items, ...next.items]
+  assert.equal(all.length, 11)
+  for (let i = 0; i < 11; i++) assert.deepEqual(all[10 - i], { role: i % 2 ? 'passenger' : 'driver', seats: i % 4 + 1, completedAt: start + Math.floor(i / 2) })
+  for (const offset of [-1, 0.1, '1', null]) await me('history', { offset }, 400)
 })
