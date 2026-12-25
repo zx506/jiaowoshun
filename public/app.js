@@ -85,20 +85,46 @@ $('swap').onclick=()=>{
   draft.to=from
   renderTrip()
 }
+const gpsIssue=!window.isSecureContext
+  ? '当前使用 HTTP，手机自动定位需要 HTTPS。'
+  : !navigator.geolocation ? '当前浏览器不支持定位，请用手机自带浏览器打开。' : ''
+
 function geolocation(){
   return new Promise((resolve,reject)=>{
-    if(!window.isSecureContext||!navigator.geolocation)return reject(new Error('此浏览器需要 HTTPS 才能定位，可改用地图选点。'))
+    if(gpsIssue)return reject(new Error(gpsIssue))
     navigator.geolocation.getCurrentPosition(({coords})=>{
       const p={lat:coords.latitude,lng:coords.longitude}
       if(!inArea(p))reject(new Error('你在闵行校区周边地图范围外，请手动选点。'))
       else resolve(p)
-    },e=>reject(new Error(e.code===1?'未获得定位权限，请允许浏览器访问位置或手动选点。':'暂时无法定位，请稍后再试或手动选点。')),
-    {enableHighAccuracy:true,timeout:10000,maximumAge:8000})
+    },e=>{
+      const reason=e.code===1?'定位权限未开启。请允许手机浏览器和这个网站使用位置。':
+        e.code===3?'定位超时。请到信号较好的地方重试。':'手机暂时无法获取位置，请检查系统定位服务。'
+      reject(new Error(reason))
+    },{enableHighAccuracy:true,timeout:10000,maximumAge:8000})
   })
+}
+if(gpsIssue){
+  $('locate').dataset.manual=''
+  $('locate').title='手动标记我的位置'
+  $('locate').setAttribute('aria-label',$('locate').title)
 }
 $('locate').onclick=async()=>{
   $('locate').disabled=true
-  try{locate(await geolocation())}catch(e){toast(e.message)}
+  try{locate(await geolocation())}catch(e){
+    if(dialog.open)return
+    if(!$('pick').hidden){
+      $('pick-reason').textContent=e.message
+      $('pick-reason').hidden=false
+      return
+    }
+    pick('mine',(point,useAsStart)=>{
+      if(useAsStart&&!state.ride){
+        draft.from=point
+        toggleFull(false)
+        renderTrip()
+      }else locate(point)
+    },e.message)
+  }
   finally{$('locate').disabled=false}
 }
 function choosePlace(key){
@@ -110,9 +136,10 @@ function choosePlace(key){
   }
   modal(title,`<div class="search">${icon('search')}<input id="search" type="search" placeholder="搜索校门、公寓或地铁站" aria-label="搜索常用地点"></div>
     <div class="row tools">
-      <button type="button" class="secondary" id="gps">${icon('locate-fixed')}我的位置</button>
+      <button type="button" class="secondary" id="gps" ${gpsIssue?'hidden':''}>${icon('locate-fixed')}我的位置</button>
       <button type="button" class="secondary" id="pin">${icon('map-pinned')}地图选点</button>
     </div>
+    <p id="gps-hint" role="status" ${gpsIssue?'':'hidden'}>${gpsIssue}</p>
     <h3>常用地点</h3><div class="list" id="places"></div>`)
   const filter=()=>{
     const query=$('search').value.trim()
@@ -130,7 +157,7 @@ function choosePlace(key){
   }
   $('pin').onclick=()=>{
     dialog.close()
-    pick(title,save)
+    pick(key,save)
   }
   $('gps').onclick=async e=>{
     const button=e.currentTarget
@@ -140,7 +167,10 @@ function choosePlace(key){
       const point=await geolocation()
       if(dialog.open&&button.isConnected)save({...point,name:'定位选点'})
     }catch(err){
-      if(dialog.open&&button.isConnected)error(err.message)
+      if(dialog.open&&button.isConnected){
+        $('gps-hint').textContent=err.message
+        $('gps-hint').hidden=false
+      }
     }finally{
       button.disabled=false
       button.innerHTML=icon('locate-fixed')+'我的位置'
@@ -194,7 +224,7 @@ function details(submit){
   modal(submit?'确认行程':'我的资料',`${submit?summary(draft):'<p>昵称和联系方式可在本页后续发布时复用。</p>'}
     <label for="nickname">昵称</label><input id="nickname" maxlength="20" required autocomplete="nickname" placeholder="怎么称呼你？" value="${esc(person.name||'')}">
     <label for="contact">联系方式</label><input id="contact" maxlength="50" required placeholder="微信号或手机号码" value="${esc(person.contact||'')}">
-    <div class="privacy">${icon('shield-check')}仅匹配成功的${isDriver()?'乘客':'车主'}可见</div>
+    <div class="privacy">${icon('shield-check')}仅匹配成功的${isDriver()?'乘客':'车主'}可见。本站未核验校内身份。</div>
     <button class="primary">${submit?(isDriver()?'确认发布行程':'确认发布约车'):'保存资料'}</button>`,async()=>{
     const data={name:$('nickname').value.trim(),contact:$('contact').value.trim()}
     if(!data.name||!data.contact)return error('请填写昵称和联系方式。')
@@ -229,7 +259,8 @@ $('trips').onclick=()=>{
 $('help').onclick=()=>modal('使用帮助',`
   <h3>如何顺路同行？</h3><p>选择乘客或车主，确认上车点、目的地、出发时间和人数。点击发布按钮后填写昵称和联系方式。</p>
   <h3>如何匹配？</h3><p>行程方向一致、两边出发时间相差不超过 15 分钟，起点之间和终点之间各相距 800 米以内，且车上空座足够，即可自动配对。请联系对方确认上车位置和时间。</p>
-  <h3>如何查看对方的位置？</h3><p>匹配后可以从地图发送一个位置，或在 HTTPS 下开启持续定位。页面在前台时每 15 秒更新一次，停止共享后撤销。地图覆盖闵行校区周边，蓝色路线和用时为估算，虚线表示直线距离，仅供约定上下车点。</p>
+  <h3>如何标记我的位置？</h3><p>${gpsIssue||'请允许浏览器和网站访问位置。'}点击地图右侧的定位按钮，无法自动定位时可以手动选点。选择「仅在地图显示」不会把位置发送给其他人。</p>
+  <h3>如何查看对方的位置？</h3><p>匹配后点击「共享我的位置」，可以手动标记并发送一次位置，或在 HTTPS 下开启持续定位。页面在前台时每 15 秒更新一次，停止共享后撤销。地图覆盖闵行校区周边，蓝色路线和用时为估算，虚线表示直线距离，仅供约定上下车点。</p>
   <h3>行程保留多久？</h3><p>未匹配的行程在出发 15 分钟后失效，已匹配的行程最迟在出发 2 小时后清除。请在同一个浏览器查看行程，清除网站数据会失去访问权限。</p>
   <h3>出行提醒</h3><p>这是同学互助工具，未接入学校身份认证。上车前请自行核实对方身份及车辆信息。</p>
   <button class="primary">知道了</button>`,()=>dialog.close())
@@ -267,9 +298,9 @@ function renderOngoing(){
       await send('location',{clear:true})
       renderOngoing()
     }else{
-      const canLocate=window.isSecureContext&&navigator.geolocation
+      const canLocate=!gpsIssue
       modal('共享我的位置',`<p>${driver?'本次行程中匹配的所有乘客':'本次匹配的车主'}可以在地图上看到你的位置。最后一次发送的位置最多保留 5 分钟，随时可以停止共享。</p>
-        <p class="share-tip">${canLocate?'开启持续定位时请保持页面在前台，也可以只发送一个地图位置。':'当前连接无法持续定位。你可以在地图上标记自己所在的位置。'}</p>
+        <p class="share-tip">${gpsIssue||'开启持续定位时请保持页面在前台，也可以只发送一个地图位置。'}</p>
         ${canLocate?'<button class="primary">开启持续定位</button>':''}
         <button type="button" class="${canLocate?'secondary':'primary'}" id="sharePoint">在地图上标记位置</button>`,async()=>{
         if(!canLocate||reading)return
@@ -288,9 +319,9 @@ function renderOngoing(){
       })
       $('sharePoint').onclick=()=>{
         dialog.close()
-        pick('标记我的位置',async({lat,lng})=>{
+        pick('share',async({lat,lng})=>{
           if(await send('location',{lat,lng,driverId}))toast('位置已发送，5 分钟后自动清除')
-        },true)
+        })
       }
     }
   }

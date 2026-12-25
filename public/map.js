@@ -31,7 +31,7 @@ const $ = id=>document.getElementById(id)
 const mobile = matchMedia('(max-width:760px)')
 const expanded = ()=>document.body.classList.contains('expanded')
 const picking = ()=>document.body.classList.contains('picking')
-let start, end, path, endpoints, knownRoute, selected, myLocation, pickMode, onPick, streets = []
+let start, end, path, knownRoute, selected, myLocation, pickMode, onPick, streets = []
 const gate = [[31.04179,121.43096],[31.04226,121.43202],[31.04199,121.43215],[31.04103,121.43248],
   [31.04056,121.43276],[31.03961,121.43352],[31.03831,121.43465],[31.03753,121.43518],[31.03674,121.43556]]
 const east = [[31.03692,121.43627],[31.03712,121.43744],[31.03734,121.43848],[31.03774,121.43957],
@@ -85,6 +85,14 @@ function drawLabels() {
     if(boxes.some(b=>Math.abs(x-b.x)<(w+b.w)/2+8&&Math.abs(y-b.y)<(h+b.h)/2+8))return false
     boxes.push({x,y,w,h})
     return true
+  }
+  if(picking()){
+    for(const place of places){
+      const width=place.name.length*13+18
+      if(!available(place,width,46))continue
+      const icon=L.divIcon({className:'pick-place',html:place.name,iconSize:[width,26],iconAnchor:[width/2,37]})
+      L.marker(place,{icon,pane:'labels',title:place.name}).addTo(labels).on('click',()=>selectPoint(place))
+    }
   }
   for(const [name,lat,lng,glyph,min,style=''] of poi){
     const big=style==='university'
@@ -178,7 +186,7 @@ export function fit(){
   if(!start)return
   const [left,bottom]=offset(), {x,y}=map.getSize()
   const small=mobile.matches
-  const points=[...path,...(endpoints||[])]
+  const points=[...path,...people.getLayers().map(pin=>pin.getLatLng())]
   const area=L.latLngBounds(points)
   const w=x-left,h=y-bottom
   const padX=small?Math.min(w*.26,104):Math.min(w*.27,190)
@@ -204,10 +212,8 @@ addEventListener('resize',()=>{if(!picking()&&start)fit()})
 
 export function displayPeople(ride,peers,refit=false){
   people.clearLayers()
-  endpoints=[]
   const drawDot=(p,label,style)=>{
     if(!bounds.contains(p))return
-    endpoints.push(p)
     return marker(people,p,'<i></i><span>'+escapeText(label)+'</span>','person '+style,2000)
   }
   if(ride?.location)myLocation=null
@@ -229,7 +235,7 @@ export function locate(latlng){
   if(picking())selectPoint(latlng)
   else {
     myLocation=latlng
-    if(myLocationMarker)myLocationMarker.remove()
+    if(myLocationMarker)people.removeLayer(myLocationMarker)
     myLocationMarker=marker(people,latlng,'<i></i><span>我</span>','person mine left',2000)
   }
   const [left,bottom]=offset()
@@ -243,13 +249,13 @@ function selectPoint(point){
   if(!bounds.contains(point))return
   const nearest=places.reduce((a,b)=>map.distance(point,a)<map.distance(point,b)?a:b)
   const meters=Math.round(map.distance(point,nearest))
-  const name=meters<200?nearest.name+'附近':'地图选点'
+  const name=point.name||(meters<200?nearest.name+'附近':'地图选点')
   selected={lat:point.lat,lng:point.lng,name}
   drawRoute()
   $('pick-save').disabled=false
   $('use-as-start').disabled=false
   const distance=meters<1000?meters+' 米':(meters/1000).toFixed(1)+' 公里'
-  $('pick-hint').textContent='距'+nearest.name+'约 '+distance+'，可再次点选调整。'
+  $('pick-hint').textContent=point.name?'已选'+name+'，轻点可调整。':'距'+nearest.name+'约 '+distance+'，轻点可调整。'
   $('pick-name').placeholder=name+'（可修改）'
 }
 map.on('click',event=>{if(picking())selectPoint(event.latlng)})
@@ -270,7 +276,7 @@ export function pick(mode,callback,reason=''){
   $('pick-save').disabled=true
   $('use-as-start').hidden=!canSetStart
   $('use-as-start').disabled=true
-  $('pick-hint').textContent=mine?'轻点地图标出你的位置。标记仅自己可见。':'轻点地图选择位置，也可以放大地图微调。'
+  $('pick-hint').textContent=mine?'轻点地图或地名标记位置，仅自己可见。':'轻点地图或地名选择位置，也可以放大微调。'
   document.body.classList.add('picking')
   $('pick').hidden=false
   route.clearLayers()

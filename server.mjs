@@ -250,6 +250,6 @@ export const server = createServer(async (req, res) => {
 
 if (import.meta.main) {
   const port = Number(process.env.PORT ?? 3000)
-  server.listen(port, '0.0.0.0', () => console.log('交我顺 http://localhost:' + server.address().port))
+  server.listen(port, process.env.HOST || '0.0.0.0', () => console.log('交我顺 http://localhost:' + server.address().port))
   setInterval(() => cleanup(Date.now()), minute).unref()
 }
