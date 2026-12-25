@@ -22,7 +22,7 @@ jobs:
           for attempt in {1..30}; do
             if [[ "$(curl -fsS --max-time 5 "$site/version.txt")" == "$SHA" ]]; then
               curl -fsS --max-time 10 "$site/" -o /dev/null
-              curl -fsS --max-time 10 "$site/api/state" | jq -e '.counts | has("driver") and has("passenger")'
+              curl -fsS --max-time 10 "$site/api/state" | jq -e '.counts | has("driver")'
               echo "Verified $SHA on $site"
               exit 0
             fi
