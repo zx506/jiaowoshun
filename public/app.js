@@ -1,4 +1,5 @@
 import {places, setRoute, pick, closePick, toggleFull, displayPeople, locate, inArea, fit, icon, escapeText as esc} from './map.js'
+import {readProfile, writeProfile} from './profile.js'
 
 const $ = id=>document.getElementById(id)
 const dialog = document.querySelector('dialog')
@@ -6,7 +7,8 @@ const sheet = $('sheet')
 const content = $('content')
 const minute=60000
 const draft={role:'passenger',from:places[0],to:places[1],seats:1,departAt:0,note:''}
-let state={ride:null,peers:[]}, profile={}, busy=false, toastTimer, refreshTimer, locationTimer
+let state={ride:null,peers:[]}, profile=readProfile(), busy=false, toastTimer, refreshTimer, locationTimer
+addEventListener('storage',()=>{profile=readProfile()})
 let sharing=false, reading=false
 const isDriver=()=>draft.role==='driver'
 const today = date=>new Date(date+8*3600000).toISOString().slice(0,10)
@@ -220,22 +222,36 @@ function summary(trip){
     <div class="inline">${icon('clock-3')}${timeLabel(trip.departAt)}<span>·</span>${icon('users-round')}${trip.role==='driver'?'可载 ':''}${trip.seats} 人</div>`
 }
 function details(submit){
-  const person=state.ride||profile
-  modal(submit?'确认行程':'我的资料',`${submit?summary(draft):'<p>昵称和联系方式可在本页后续发布时复用。</p>'}
+  const pending=readProfile('sessionStorage')
+  const person=pending||profile||{}
+  modal(submit?'确认行程':'我的资料',`${submit?summary(draft):'<p>保存后，当前浏览器会记住昵称和联系方式。</p>'}
+    ${pending?'<p>已恢复上次未保存的输入。</p>':''}
     <label for="nickname">昵称</label><input id="nickname" maxlength="20" required autocomplete="nickname" placeholder="怎么称呼你？" value="${esc(person.name||'')}">
     <label for="contact">联系方式</label><input id="contact" maxlength="50" required placeholder="微信号或手机号码" value="${esc(person.contact||'')}">
     <div class="privacy">${icon('shield-check')}仅匹配成功的${isDriver()?'乘客':'车主'}可见。本站未核验校内身份。</div>
-    <button class="primary">${submit?(isDriver()?'确认发布行程':'确认发布约车'):'保存资料'}</button>`,async()=>{
+    ${submit?'<p class="sub">发布成功后，当前浏览器会记住昵称和联系方式。</p>':''}
+    <button class="primary">${submit?(isDriver()?'确认发布行程':'确认发布约车'):'保存资料'}</button>
+    ${!submit&&profile?'<button type="button" class="text-action" id="forget">清除本机资料</button>':''}`,async()=>{
     const data={name:$('nickname').value.trim(),contact:$('contact').value.trim()}
     if(!data.name||!data.contact)return error('请填写昵称和联系方式。')
     if(!submit){
       profile=data
       dialog.close()
-      toast('资料已保存在当前页面')
+      toast(writeProfile(profile)?'资料已保存在当前浏览器':'浏览器无法保存资料，刷新后需重新填写')
       return
     }
     await send('rides',{...draft,...data,departAt:draft.departAt||Date.now()})
   })
+  $('nickname').oninput=$('contact').oninput=()=>{
+    writeProfile({name:$('nickname').value,contact:$('contact').value},'sessionStorage')
+  }
+  dialog.addEventListener('close',()=>writeProfile(null,'sessionStorage'),{once:true})
+  if($('forget'))$('forget').onclick=()=>{
+    if(!writeProfile(null))return error('无法清除资料，请检查浏览器存储权限。')
+    profile=undefined
+    dialog.close()
+    toast('已清除本机资料')
+  }
 }
 $('publish').onclick=()=>{
   if(draft.from.lat===draft.to.lat&&draft.from.lng===draft.to.lng)return toast('出发地和目的地不能相同，请重新选点。')
@@ -245,7 +261,7 @@ $('publish').onclick=()=>{
 $('profile').onclick=()=>{
   if(state.ride){
     const {name,contact}=state.ride
-    modal('我的资料',`<h3>${esc(name)}</h3><p>${esc(contact)}</p><h3>当前行程</h3><p>仅匹配的同学能看到这些信息。行程结束后可以重新填写。</p>`)
+    modal('我的资料',`<h3>${esc(name)}</h3><p>${esc(contact)}</p><h3>当前行程</h3><p>仅匹配的同学能看到这些信息。行程结束后可以修改或清除本机资料。</p>`)
   }else details(false)
 }
 $('trips').onclick=()=>{
@@ -381,6 +397,8 @@ function sync(next){
       const {role,from,to,seats,name,contact}=next.ride
       Object.assign(draft,{role,from,to,seats})
       profile={name,contact}
+      writeProfile(null,'sessionStorage')
+      if(!writeProfile(profile))toast('当前浏览器无法保存资料，下次发布可能需要重新填写')
     }else{
       draft.note=''
       draft.departAt=0
