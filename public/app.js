@@ -1,4 +1,7 @@
 import {places, setRoute, pick, closePick, toggleFull, displayPeople, locate, inArea, fit, icon, escapeText as esc} from './map.js'
+import {matchesPlace} from './places.js'
+import {rideViews} from './ride-ui.js'
+import {setupBoard} from './board.js'
 import {readDraft, writeDraft} from './profile.js'
 
 const $ = id=>document.getElementById(id)
@@ -68,7 +71,7 @@ function renderDraft(){
   $('seats').querySelector('span').textContent=(isDriver()?'可载 ':'')+draft.seats+' 人'
   $('note').classList.toggle('filled',!!draft.note)
   $('note').querySelector('span').textContent=draft.note||'添加备注（选填）'
-  $('publish').querySelector('span').textContent=isDriver()?'发布车主行程':'寻找顺风车'
+  $('publish').querySelector('span').textContent=target?(isDriver()?'发布并邀请乘客':'发布并申请同行'):(isDriver()?'发布车主行程':'寻找顺风车')
 }
 function renderTrip(){
   const {from,to}=state.ride||draft
@@ -77,9 +80,10 @@ function renderTrip(){
 }
 for(const role of ['driver','passenger'])$(role).onclick=()=>{
   if(role!==draft.role){
+    if(target)resetTarget()
     draft.role=role
     draft.seats=1
-    renderDraft()
+    renderTrip()
   }
 }
 $('swap').onclick=()=>{
@@ -147,7 +151,7 @@ function choosePlace(key){
   const filter=()=>{
     const query=$('search').value.trim()
     $('places').innerHTML=places.map((p,i)=>{
-      if(!(p.name+p.detail).includes(query))return ''
+      if(!matchesPlace(p.name+p.detail,query))return ''
       const active=draft[key].lat===p.lat&&draft[key].lng===p.lng
       return `<button type="button" data-index="${i}" class="${active?'selected':''}">${icon(p.name.includes('地铁')?'train-front':'map-pin')}<span>${p.name}<small>${p.detail}</small></span>${active?icon('check'):''}</button>`
     }).join('')||'<p>常用地点里没有找到，可以在地图上选点。</p>'
@@ -212,7 +216,7 @@ $('seats').onclick=()=>{
 }
 $('note').onclick=()=>{
   modal('行程备注',`<textarea id="message" rows="4" maxlength="120" aria-label="行程备注" placeholder="${isDriver()?'例如：白色轿车，在南门外等':'例如：带一件行李，在南门外等'}">${esc(draft.note)}</textarea>
-    <p class="sub">匹配成功后，对方可以看到这条备注。</p><button class="primary">保存</button>`,()=>{
+    <p class="sub">双方确认同行后，对方可以看到这条备注。</p><button class="primary">保存</button>`,()=>{
     draft.note=$('message').value.trim()
     renderDraft()
     dialog.close()
@@ -284,20 +288,21 @@ function details(submit){
   const title=submit?'确认行程':contact?'我的资料':'完善资料'
   let action=contact?'保存资料':'完成注册'
   if(submit)action=contact?(isDriver()?'确认发布行程':'确认发布约车'):'完成注册并发布'
+  if(submit&&target)action=isDriver()?'发布并邀请乘客':'发布并申请同行'
   modal(title,`<p class="account-email">${icon('shield-check')}${esc(email)}</p>
     ${submit?summary(draft):''}
     ${pending?'<p>已恢复上次未保存的输入。</p>':''}
     <label for="nickname">昵称</label><input id="nickname" maxlength="20" required autocomplete="nickname" placeholder="怎么称呼你？" value="${esc(person.name)}">
     <label for="contact">微信号或手机号</label><input id="contact" maxlength="20" required autocomplete="off" autocapitalize="none" placeholder="填写微信号或 11 位手机号" value="${esc(person.contact)}">
-    <div class="privacy">${icon('shield-check')}匹配后，同行者可见昵称和联系方式</div>
-    ${submit?`<p class="sub">发布后，昵称和联系方式将保存到账号。匹配成功且允许定位后，本设备会自动向${isDriver()?'所有匹配乘客':'匹配的车主'}共享位置，可随时停止。</p>`:''}
+    <div class="privacy">${icon('shield-check')}双方确认后，同行者可见昵称和联系方式</div>
+    ${submit?`<p class="sub">发布后行程摘要在校内广场可见，资料保存到账号。双方确认后，从车主出发前 10 分钟起，本设备允许定位时将自动向${isDriver()?'所有匹配乘客':'匹配的车主'}共享位置，可随时停止。</p>`:''}
     ${state.ride?`<p class="sub">行程结束后可以修改资料。退出登录会保留当前行程${state.canShareLocation?'，并停止本次行程的位置共享':''}。</p>`:`<button class="primary">${action}</button>`}
     ${submit?'':'<button type="button" class="text-action" id="logout">退出登录</button>'}`,async()=>{
     if(state.ride)return
     const data={name:$('nickname').value.trim(),contact:$('contact').value.trim()}
     if(!data.name||!data.contact)return error('请填写昵称和联系方式。')
     if(submit){
-      await send('rides',{...draft,...data,departAt:draft.departAt||Date.now()})
+      await send('rides',{...draft,...data,targetId:target?.item.id,departAt:draft.departAt||Date.now()})
     }else if(await send('profile',data)){
       dialog.close()
       toast(contact?'资料已保存':'注册成功')
@@ -327,20 +332,105 @@ $('trips').onclick=function trips(){
   if(!state.user.contact)return details(false)
   if(!state.ride){
     modal('我的行程',`<div class="empty">${icon('route')}<h3>还没有进行中的行程</h3><p>发布后可以在这里查看匹配进度。</p></div><button class="primary">去发布</button>`,()=>dialog.close())
-  }else refresh()
+  }else {if(dialog.open)dialog.close();refresh()}
 }
 $('help').onclick=()=>modal('使用帮助',`
   <h3>如何登录？</h3><p>用 @sjtu.edu.cn 邮箱接收验证码。首次登录需手动填写昵称和微信号或手机号。点击右上角头像可修改资料或退出登录。</p>
   <h3>如何顺路同行？</h3><p>选择乘客或车主，确认上车点、目的地、出发时间和人数。匹配成功后，同行者才能看到你的联系方式。</p>
-  <h3>如何匹配？</h3><p>行程方向一致、两边出发时间相差不超过 15 分钟，起点之间和终点之间各相距 800 米以内，且车上空座足够，即可自动配对。请联系对方确认上车位置和时间。</p>
+  <h3>如何找到同行者？</h3><p>发布后可以从顺路推荐或广场发出申请。时间相差不超过 15 分钟、同向、起终点各相距不超过 400 米且空座充足，才可申请。双方确认才占座，10 分钟未处理或停止接单时失效。</p>
+  <h3>如何上车？</h3><p>会合时点「我已到达上车点」。车主到达后，乘客或车主可逐组确认上车。所有人上车后由车主确认出发，不再接受新乘客。到站后乘客可分组完成，车主可结束整车行程。</p>
+  <h3>怎样分享？</h3><p>在行程里点「分享微信群」，复制文案或链接。打开链接需登录校内邮箱，申请前可查看地点摘要、出发时间和人数。</p>
   <h3>如何标记我的位置？</h3><p>${gpsIssue||'请允许浏览器和网站访问位置。'}点击地图右侧的定位按钮，无法自动定位时可以手动选点。选择「仅在地图显示」不会把位置发送给其他人。</p>
   <h3>怎么联系对方？</h3><p>匹配后，在对方的行程卡片上点「在线聊天」确认会合地点。车主与各组乘客单独聊天，每组保留最近 50 条消息，配对结束后删除。</p>
-  <h3>谁能看到我的位置？</h3><p>匹配后，只有发布行程的浏览器会在获得授权后自动共享位置。车主的位置对所有匹配乘客可见，乘客的位置仅车主可见。页面在前台时每 15 秒更新，最后的位置最多保留 5 分钟。</p>
+  <h3>谁能看到我的位置？</h3><p>确认同行后，车主出发前 10 分钟起，只有发布行程的浏览器在获得授权后自动共享位置。车主的位置对所有匹配乘客可见，乘客的位置仅车主可见。页面在前台时每 15 秒更新，最后的位置最多保留 5 分钟。</p>
   <h3>其他设备也会共享吗？</h3><p>其他设备可以查看行程和聊天，不会自动上传位置。任一设备确认「停止共享」，或发布行程的浏览器退出登录，都会清除位置并停止本次行程的共享。</p>
   <h3>地图覆盖哪里？</h3><p>地图覆盖闵行校区周边，蓝色路线和用时为估算，虚线表示直线距离，仅供约定上下车点。</p>
   <h3>行程保留多久？</h3><p>未匹配的行程在出发 15 分钟后失效，已匹配的行程最迟在出发 2 小时后清除。在其他设备上用同一邮箱登录，即可查看当前行程。</p>
   <h3>出行提醒</h3><p>本站只验证校内邮箱，微信号和手机号由用户自行填写。上车前请自行核实对方身份及车辆信息。</p>
   <button class="primary">知道了</button>`,()=>dialog.close())
+const views=rideViews(icon,esc,timeLabel)
+const board=setupBoard({$,icon,views,modal,dialog,content,state:()=>state,login,request,propose,toast,error})
+$('board').onclick=()=>{
+  if(!$('pick').hidden)closePick()
+  toggleFull(false)
+  board.open()
+}
+let target=null
+function resetTarget(restore=true) {
+  if(restore && target)Object.assign(draft,target.saved)
+  target=null
+  $('target').hidden=true
+  $('target-label').textContent=''
+}
+$('clear-target').onclick=()=>{ resetTarget();renderTrip() }
+function propose(item){
+  if(!item || item.reason)return
+  if(!state.ride){
+    const driver=item.role==='passenger'
+    const saved=target?.saved || {...draft}
+    target={item,saved}
+    draft.role=driver?'driver':'passenger'
+    draft.seats=driver?item.seats:1
+    draft.note=''
+    draft.departAt=item.departAt>Date.now()?item.departAt:0
+    let exact=true
+    for(const key of ['from','to']){
+      const point=item[key].preset && places.find(p=>p.name===item[key].name)
+      if(point)draft[key]=point
+      else exact=false
+    }
+    $('target-label').textContent=(driver?'邀请乘客':'申请同行')+' · '+item.from.name+' → '+item.to.name+
+      (exact?'。请核对时间、地点和人数。':'。对方使用了自选点，请自行选择上下车地点。')
+    $('target').hidden=false
+    dialog.close()
+    toggleFull(false)
+    sheet.scrollTop=0
+    renderTrip()
+    return
+  }
+  const inviting=state.ride.role==='driver'
+  const rideId=state.ride.id
+  modal(inviting?'邀请乘客同行':'申请同行',views.routeRow(item,'')+
+    '<p>发出申请即表示你愿意同行。对方同意后才占座、交换联系方式并开放私聊。申请最长保留 10 分钟。</p>'+
+    '<button class="primary">确认发送</button>', async()=>{
+      if(await send('request',{rideId,peerId:item.id})){
+        dialog.close()
+        sheet.scrollTop=0
+        toast('申请已发出，请等待对方确认')
+      }
+    })
+}
+function decide(id,decision){
+  const r=state.requests.find(item=>item.id===id)
+  if(!r)return refresh()
+  const rideId=state.ride.id
+  const [title,text]={
+    accept:['同意同行','同意后按整组人数扣座，双方可以私聊并查看联系方式。车主计划出发前 10 分钟起，发布设备获得授权后将自动共享位置。'],
+    decline:['婉拒申请','这两条行程之间将不再互相推荐。'],
+    withdraw:['撤回申请','对方将无法再同意这次申请，你可以继续寻找其他同行者。']
+  }[decision]
+  modal(title,views.routeRow(r.peer,'')+'<p>'+text+'</p><button class="primary">'+title+'</button>',async()=>{
+    if(await send('respond',{rideId,requestId:id,decision})){
+      dialog.close()
+      sheet.scrollTop=0
+      toast(decision==='accept'?'同行已确认，可以私聊了':decision==='decline'?'已婉拒':'已撤回')
+    }
+  })
+}
+function step(action,peerId){
+  const rideId=state.ride.id
+  const peer=state.peers.find(p=>p.id===peerId)
+  const who=peer?esc(peer.name)+'（'+peer.seats+' 人）':state.ride.seats===1?'你':'你们一行 '+state.ride.seats+' 人'
+  const [title,body]={
+    arrive:['确认到达','确认已到达约定上车点？同行者会看到你的状态。'],
+    boarded:['确认上车','请确认'+who+'已经全部上车。'],
+    depart:['确认出发','请核对本车乘客已全部上车。出发后停止接单，未处理的申请将失效。'],
+    unpair:['解除同行','确认解除与'+esc(peer?.name||'对方')+'的同行关系？将释放座位、删除这组私聊，双方保留各自的行程。']
+  }[action]
+  modal(title,'<p>'+body+'</p><button class="primary">'+title+'</button>',async()=>{
+    if(await send(action,{rideId,peerId})){dialog.close();sheet.scrollTop=0}
+  })
+}
 const unread=new Set()
 function renderMessages(peer){
   const list=$('messages')
@@ -406,21 +496,24 @@ function syncChats(previous){
   }
 }
 function renderOngoing(){
-  const {ride,peers,remainingSeats}=state
+  const {ride,peers,remainingSeats,share}=state
   if(!ride)return
-  const matched=peers.length>0
   const driver=ride.role==='driver'
-  const info=driver?'还可载 '+remainingSeats+' 人':'共 '+ride.seats+' 人'
+  const {phase,title,hint,next,timeline,departed}=views.journey(state)
+  const info=driver?(departed?'已停止接单':'余 '+remainingSeats+' 座'):'共 '+ride.seats+' 人'
   $('ongoing').innerHTML=`
-    <div class="row"><div class="tag ${matched?'matched':''}">${icon(matched?'circle-check':'radar')}${matched?'已匹配':'正在匹配'}</div>
+    <div class="row"><div class="tag ${peers.length?'matched':''}">${icon(peers.length?'circle-check':'radar')}${phase}</div>
       <span class="sub">${driver?'车主':'乘客'} · ${info}</span></div>
-    <h2>${matched?(driver?'已匹配 '+peers.length+' 组乘客':'已找到顺路车主'):(driver?'正在寻找同行乘客':'正在寻找顺路车主')}</h2>
-    ${matched?`<div class="row location-status">
-      ${icon('locate-fixed')}<p id="location-status" role="status"></p>
-      <button id="stop-location">停止共享</button>
-    </div>`:'<p>有合适的行程时将自动配对，页面会自动更新。</p>'}
+    <h2>${title}</h2>
+    <p class="journey-hint">${hint}</p>
+    ${timeline}
     ${summary(ride)}
     ${ride.note?'<p>我的备注 · '+esc(ride.note)+'</p>':''}
+    ${next}
+    ${peers.length?`<div class="row location-status">
+      ${icon('locate-fixed')}<p id="location-status" role="status"></p>
+      <button id="stop-location">停止共享</button>
+    </div>`:''}
     ${peers.map((peer,i)=>`<div class="person-info">
       <div class="row"><strong id="name-${peer.id}">${esc(peer.name)}</strong>
         <button data-chat="${i}" aria-labelledby="chat-${peer.id} name-${peer.id}">${icon('message-square-text')}<span id="chat-${peer.id}">${unread.has(peer.id)?'新消息':'在线聊天'}</span></button>
@@ -430,12 +523,23 @@ function renderOngoing(){
       <div class="row"><button data-copy="${i}" title="复制联系方式">${icon('copy')}${esc(peer.contact)}</button>
         <span class="sub" id="position-${peer.id}"></span>
       </div>
-      </div>`).join('')}
-    ${matched?'<button class="primary" id="complete">完成行程</button>':''}
-    <button class="text-action" id="cancel">取消行程</button>`
-  $('cancel').onclick=()=>finish(false)
-  if(!matched)return
-  $('complete').onclick=()=>finish(true)
+      ${views.peerActions(ride,peer,departed)}
+    </div>`).join('')}
+    ${share?`<div class="flow-tools">
+      <button class="secondary" id="browse">${icon('route')}去广场找同行</button>
+      <button class="secondary" id="share">${icon('copy')}分享微信群</button></div>`:''}
+    ${views.applications(state)}
+    ${departed?'':'<button class="text-action" id="cancel">取消行程</button>'}`
+  if($('cancel'))$('cancel').onclick=()=>finish(false)
+  if($('complete'))$('complete').onclick=()=>finish(true)
+  if(share){
+    $('browse').onclick=()=>board.open()
+    $('share').onclick=board.share
+  }
+  for(const b of $('ongoing').querySelectorAll('[data-step]'))b.onclick=()=>step(b.dataset.step,Number(b.dataset.peer))
+  for(const b of $('ongoing').querySelectorAll('[data-decision]'))b.onclick=()=>decide(Number(b.dataset.request),b.dataset.decision)
+  for(const b of $('ongoing').querySelectorAll('[data-propose]'))b.onclick=()=>propose(state.suggestions.find(item=>item.id===Number(b.dataset.propose)))
+  if(!peers.length)return
   $('stop-location').onclick=()=>modal('停止共享位置',`
     <p>将立即清除你的位置，本次行程不再共享。你仍可与对方聊天。</p>
     <button class="primary">确认停止共享</button>`,async()=>{
@@ -455,7 +559,7 @@ function renderOngoing(){
 }
 function finish(complete){
   const title=complete?'完成行程':'取消行程'
-  const msg=complete?(state.ride.role==='driver'?'确认所有乘客均已到达？本车的所有行程将结束。':'确认已到达目的地？行程结束后将停止位置共享。'):'取消后将删除本次行程，已匹配的同学将重新等待配对。'
+  const msg=complete?(state.ride.role==='driver'?'确认所有乘客均已到达？本车的所有行程将结束。':'确认已到达目的地？行程结束后将停止位置共享。'):'取消后将删除本次行程，出发前释放座位，同行者可重新寻找。'
   modal(title,`<p>${msg}</p><button class="primary ${complete?'':'warning'}">确认${title}</button>`,async()=>{
     if(await send(complete?'complete':'cancel',{})){
       dialog.close()
@@ -468,6 +572,7 @@ function showLocationStatus(){
   if(!peers.length)return
   const shared=ride.role==='driver'?'正在向匹配乘客共享位置':'正在向车主共享位置'
   const label=ride.locationOff?'本次行程已停止共享位置':
+    !state.locationReady?'出发前 10 分钟起按授权共享位置':
     !state.canShareLocation?(ride.location?'位置由发布行程的设备共享':'仅发布行程的设备可共享位置'):
     gpsIssue||locationIssue||(ride.location?shared:'正在获取你的位置…')
   if($('location-status').textContent!==label)$('location-status').textContent=label
@@ -507,6 +612,9 @@ function startLocating(){
   }
   update()
 }
+function flowKey(s){
+  return JSON.stringify([s.ride?.phase,s.peers.map(p=>p.phase),s.share,s.locationReady,s.requests,s.suggestions])
+}
 function sync(next){
   const previous=state
   if(previous.user&&previous.user.email!==next.user?.email){
@@ -528,7 +636,8 @@ function sync(next){
   if((tripChanged||paired)&&!$('pick').hidden)closePick()
   if(tripChanged){
     unread.clear()
-    if(dialog.open)dialog.close()
+    if(dialog.open&&!$('email'))dialog.close()
+    resetTarget(false)
     $('book').hidden=!!next.ride
     $('ongoing').hidden=!next.ride
     if(next.ride){
@@ -543,15 +652,24 @@ function sync(next){
     }
     sheet.scrollTop=0
   }
-  if(paired&&previous.ride&&next.ride)toast(next.peers.length>previous.peers.length?'匹配成功，快联系对方吧！':'同行信息已更新')
-  if(tripChanged||paired)renderOngoing()
+  if(paired&&previous.ride&&next.ride)toast(next.peers.length>previous.peers.length?'同行已确认，可以私聊了':'同行信息已更新')
+  if(!tripChanged&&!paired&&!busy){
+    const fresh=next.requests.some(r=>!r.outgoing&&!previous.requests?.some(old=>old.id===r.id))
+    if(fresh)toast('收到新的同行申请，请在我的行程中确认')
+    else if(next.requests.length<previous.requests?.length)toast('有申请已失效、撤回或被婉拒')
+  }
+  if(tripChanged||paired||flowKey(previous)!==flowKey(next))renderOngoing()
+  if($('share-text')&&dialog.open){
+    if(!next.share)dialog.close()
+    else if(previous.share?.seats!==next.share.seats)board.share()
+  }
   syncChats(previous)
   startLocating()
   showLocationStatus()
   if(tripChanged)renderTrip()
+  for(const peer of next.peers)$('position-'+peer.id).textContent=peer.location?'位置已共享':'暂无位置'
   if(!tripChanged&&!paired&&next.ride?.location?.updatedAt===previous.ride?.location?.updatedAt&&
      next.peers.every((p,i)=>p.location?.updatedAt===previous.peers[i].location?.updatedAt))return
-  for(const peer of next.peers)$('position-'+peer.id).textContent=peer.location?'位置已共享':'暂无位置'
   const firstLocation=(!previous.ride?.location&&next.ride?.location)||next.peers.some((p,i)=>p.location&&!previous.peers[i]?.location)
   displayPeople(next.ride,next.peers,tripChanged||paired||firstLocation)
 }
@@ -623,4 +741,4 @@ const resize=new ResizeObserver(()=>{
 resize.observe(sheet)
 showDate()
 renderTrip()
-refresh()
+refresh().then(board.followLink)

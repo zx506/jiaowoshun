@@ -8,6 +8,7 @@
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="stylesheet" href="vendor/leaflet.css">
   <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="rides.css">
   <script defer src="vendor/leaflet.js"></script>
   <script type="module" src="app.js"></script>
 </head>
@@ -16,6 +17,7 @@
     <div class="brand"><img src="logo.svg" alt="">交我顺</div>
     <div class="campus"><svg><use href="icons.svg#map-pin"/></svg>上海交通大学<span>（闵行校区）</span></div>
     <nav>
+      <button id="board"><svg><use href="icons.svg#route"/></svg><span>顺路广场</span></button>
       <button id="trips"><svg><use href="icons.svg#clipboard-list"/></svg>我的行程</button>
       <button id="help" aria-label="使用帮助"><svg><use href="icons.svg#circle-help"/></svg><span>使用帮助</span></button>
       <button id="profile" aria-label="登录或注册"><span>登录</span><img src="student.svg" alt="" hidden></button>
@@ -53,6 +55,7 @@
           <img src="campus.svg" alt="">
         </div>
         <div class="fields">
+          <div id="target" hidden><p id="target-label"></p><button id="clear-target">取消关联</button></div>
           <div class="roles" role="group" aria-label="选择身份">
             <button aria-pressed="true" id="passenger"><svg><use href="icons.svg#user-round"/></svg>我是乘客</button>
             <button aria-pressed="false" id="driver"><svg><use href="icons.svg#car-front"/></svg>我是车主</button>
@@ -68,7 +71,7 @@
           </div>
           <button id="note"><svg><use href="icons.svg#message-square-text"/></svg><span>添加备注（选填）</span><svg class="arrow"><use href="icons.svg#chevron-right"/></svg></button>
           <button class="primary" id="publish"><span>寻找顺风车</span><svg><use href="icons.svg#arrow-right"/></svg></button>
-          <div class="privacy"><svg><use href="icons.svg#shield-check"/></svg>匹配后可私聊，允许定位后自动共享位置</div>
+          <div class="privacy"><svg><use href="icons.svg#shield-check"/></svg>双方确认后可联系，出发前 10 分钟起按授权共享位置</div>
         </div>
       </div>
       <div id="ongoing" hidden></div>

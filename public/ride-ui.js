@@ -1,0 +1,114 @@
+import {matchesPlace} from './places.js'
+
+// Public route summaries are already redacted by the server. Never format a full
+// ride or peer as a share message.
+export function shareText(share, link) {
+  const when = new Date(share.departAt + 8 * 3600000).toISOString().slice(0,16).replace('T',' ')
+  const driver = share.role === 'driver'
+  return [
+    driver ? '🚗 交我顺｜顺路捎人' : '🙋 交我顺｜求捎一下',
+    share.from.name + ' → ' + share.to.name,
+    when + ' 出发 · ' + (driver ? '余 ' + share.seats + ' 座' : share.seats + ' 人同行'),
+    '交大邮箱登录后申请同行，余座以页面为准',
+    link,
+    'Doc Help Doc 🥤'
+  ].join('\n')
+}
+
+export function boardResults(items, filters, now) {
+  const {role, time, order, start, end} = filters
+  const day = ms => Math.floor((ms + 8 * 3600000) / 86400000)
+  const result = items.filter(item => {
+    if (role && item.role !== role) return false
+    if (time === 'hour' && item.departAt > now + 3600000) return false
+    if (time === 'today' && day(item.departAt) !== day(now)) return false
+    if (time === 'tomorrow' && day(item.departAt) !== day(now) + 1) return false
+    return matchesPlace(item.from.name,start) && matchesPlace(item.to.name,end)
+  })
+  if (order === 'time') result.sort((a,b) => a.departAt-b.departAt)
+  else result.sort((a,b) => Number(!!a.reason)-Number(!!b.reason))
+  return result
+}
+
+export function rideViews(icon, esc, timeLabel) {
+  function routeRow(item, actions) {
+    const driver = item.role === 'driver'
+    const near = item.near == null ? '' : item.near ? '两端均在 150 米内' : '至少一端相差 150–400 米'
+    return `<article class="ride-row">
+      <div class="schedule"><strong>${timeLabel(item.departAt)}</strong>
+        <span class="${driver?'offering':'seeking'}">${driver?'车找人 · 余 '+item.seats+' 座':'人找车 · '+item.seats+' 人'}</span>
+      </div>
+      <div class="pair"><div>${esc(item.from.name)}</div><div>${esc(item.to.name)}</div></div>
+      ${near?'<p class="proximity">'+near+'</p>':''}
+      <div class="ride-actions">${actions}</div>
+    </article>`
+  }
+  function proposal(item) {
+    if (item.own) return '<button type="button" class="minor" data-mine>我的行程</button>'
+    if (item.reason) return '<span class="sub">'+esc(item.reason)+'</span>'
+    return `<button type="button" class="solid" data-propose="${item.id}">${item.role==='driver'?'申请同行':'我可以捎'}${icon('arrow-right')}</button>`
+  }
+  function applications(state) {
+    const {requests,suggestions} = state
+    const incoming = requests.filter(r => !r.outgoing)
+    const outgoing = requests.filter(r => r.outgoing)
+    const group = (list, heading) => !list.length ? '' :
+      `<h3>${heading} · ${list.length}</h3>`+list.map(r=>routeRow(r.peer,
+        `<small>${timeLabel(r.expiresAt).split(' ').at(-1)} 前有效</small>`+
+        (r.outgoing ? `<button type="button" class="minor" data-decision="withdraw" data-request="${r.id}">撤回</button>` :
+          `<button type="button" class="minor" data-decision="decline" data-request="${r.id}">婉拒</button>
+           <button type="button" class="solid" data-decision="accept" data-request="${r.id}">同意同行</button>`)
+      )).join('')
+    return group(incoming,'收到的申请') + group(outgoing,'等待对方回复') +
+      (suggestions.length ? '<h3>顺路推荐</h3>'+suggestions.map(item=>routeRow(item,proposal(item))).join('') : '')
+  }
+  function journey(state) {
+    const {ride,peers,locationReady,meetingAt} = state
+    const driving = ride.role==='driver'
+    const car = driving ? ride : peers[0]
+    const departed = car?.phase==='departed'
+    const allAboard = peers.length && peers.every(p=>p.phase==='boarded')
+    const arrived = car?.phase==='arrived'
+    const booked = peers.length>0
+    const inCar = driving ? allAboard : ride.phase==='boarded'
+    const step = departed ? 3 : inCar ? 2 : arrived ? 1 : 0
+    const phase = departed ? '行程中' : booked ? '已确认' : state.requests.length ? '待确认' : '已发布'
+    let title, hint, next = ''
+    if (departed) {
+      title = driving ? '已出发，停止接单' : '正在前往目的地'
+      hint = driving ? (peers.length?'到站后可结束整车行程。':'乘客已全部到站，请结束本车行程。') : '到站后请完成自己的行程。'
+      next = '<button class="primary" id="complete">完成行程</button>'
+    } else if (!booked) {
+      title = state.requests.some(r=>!r.outgoing) ? '有人想和你同行' : driving ? '等顺路的同学' : '等顺路的车主'
+      hint = state.share ? '申请不占座，双方确认后才能联系。' : '已停止接受申请，可取消后重新发布。'
+    } else {
+      title = driving ? (inCar?'乘客已全部上车':'已确认 '+peers.length+' 组乘客')
+        : inCar ? '已上车，等待出发' : arrived ? '车主已到达' : '已找到顺路车主'
+      hint = '车主计划 '+timeLabel(meetingAt)+' 出发。'
+      if (!locationReady) hint += '出发前 10 分钟开始会合。'
+      else if (!driving && arrived && !inCar) {
+        next = '<button class="primary" data-step="boarded">我已上车</button>'
+      } else if (ride.phase==='open') {
+        next = '<button class="primary" data-step="arrive">我已到达上车点</button>'
+      } else if (driving && inCar) {
+        next = '<button class="primary" data-step="depart">确认出发</button>'
+      } else if (driving) hint += '请逐组确认上车，未到场可解除同行。'
+      else if (!inCar) hint += '已通知车主你在上车点。'
+    }
+    const timeline = !booked && !departed ? '' :
+      '<ol class="steps">'+['已确认','车已到','已上车','已出发'].map((text,i)=>
+        `<li class="${i<=step?'reached':''}" ${i===step?'aria-current="step"':''}>${text}</li>`).join('')+'</ol>'
+    return {phase,title,hint,next,timeline,departed}
+  }
+  function peerActions(ride,peer,departed) {
+    if (departed) return ''
+    const driver=ride.role==='driver'
+    const phase=driver?peer.phase:ride.phase
+    return `<div class="ride-actions pair-status">
+      <small>${phase==='boarded'?'已上车':phase==='arrived'?'乘客已到达':'等待会合'}</small>
+      <button class="minor" data-step="unpair" data-peer="${peer.id}">解除同行</button>
+      ${driver && ride.phase==='arrived' && phase!=='boarded' ? `<button class="solid" data-step="boarded" data-peer="${peer.id}">确认上车</button>`:''}
+    </div>`
+  }
+  return {routeRow,proposal,applications,journey,peerActions}
+}
