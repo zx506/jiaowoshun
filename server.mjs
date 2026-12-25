@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 import { isIP } from 'node:net'
 import { extname, join, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { places } from './public/places.js'
+import { places, maxEndpointMeters, nearEndpointMeters } from './public/places.js'
 
 const root = join(import.meta.dirname, 'public')
 if (import.meta.main) process.umask(0o077)
@@ -12,7 +12,6 @@ const db = new DatabaseSync(process.env.DB_PATH || join(import.meta.dirname, 'ri
 if (db.location()?.startsWith(root + sep)) throw new Error('DB_PATH 请放在 public 目录外')
 const minute = 60_000
 const windowMs = 15 * minute
-const radius = 400
 const meetingWindow = 10 * minute
 const requestTTL = 10 * minute
 const sessionSeconds = 30 * 86400
@@ -316,14 +315,16 @@ function compareTrips(a, b, now) {
   const dt = Math.abs(x.departAt - y.departAt)
   if (dt > windowMs) return { reason: '时间相差超过 15 分钟' }
   const start = distance(x.from, y.from), end = distance(x.to, y.to)
-  if (Math.max(start, end) > radius) return { reason: '上下车点相距超过 400 米' }
+  // 消除经纬度换算的浮点误差，恰好在距离上限时仍可申请。
+  const offset = Math.round(Math.max(start, end) * 1e6) / 1e6
+  if (offset > maxEndpointMeters) return { reason: `起点或终点偏差超过 ${maxEndpointMeters} 米` }
   const direction = (x.to.lat - x.from.lat) * (y.to.lat - y.from.lat) +
     (x.to.lng - x.from.lng) * (y.to.lng - y.from.lng) * Math.cos(x.from.lat * Math.PI / 180) ** 2
   if (direction <= 0 || start + end >= distance(x.from, y.to) + distance(x.to, y.from)) {
     return { reason: '行驶方向不一致' }
   }
-  const near = Math.max(start, end) <= 150
-  return { near, rank: (near ? 0 : 40) + Math.round(10 * ((start + end) / radius + dt / windowMs)) }
+  const near = offset <= nearEndpointMeters
+  return { near, rank: (near ? 0 : 40) + Math.round(10 * ((start + end) / maxEndpointMeters + dt / windowMs)) }
 }
 
 // 公共摘要不使用用户输入的地点名、备注或坐标，分享文案也只从这里取值。

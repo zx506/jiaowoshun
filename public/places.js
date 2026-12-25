@@ -1,3 +1,7 @@
+// 车主与乘客的起点、终点分别比较直线距离，单位为米。
+export const maxEndpointMeters = 800
+export const nearEndpointMeters = 150
+
 export const places = [
   ['北区博士生公寓南门',31.041933,121.430890,'思源北苑 · 南门'],
   ['闵行校区东大门',31.030739,121.443637,'莲花南路 5000 号'],

@@ -1,4 +1,4 @@
-import {matchesPlace} from './places.js'
+import {matchesPlace, maxEndpointMeters, nearEndpointMeters} from './places.js'
 
 // Public route summaries are already redacted by the server. Never format a full
 // ride or peer as a share message.
@@ -33,7 +33,7 @@ export function boardResults(items, filters, now) {
 export function rideViews(icon, esc, timeLabel) {
   function routeRow(item, actions) {
     const driver = item.role === 'driver'
-    const near = item.near == null ? '' : item.near ? '两端均在 150 米内' : '至少一端相差 150–400 米'
+    const near = item.near == null ? '' : item.near ? `两端均在 ${nearEndpointMeters} 米内` : `至少一端相差 ${nearEndpointMeters}–${maxEndpointMeters} 米`
     return `<article class="ride-row">
       <div class="schedule"><strong>${timeLabel(item.departAt)}</strong>
         <span class="${driver?'offering':'seeking'}">${driver?'车找人 · 余 '+item.seats+' 座':'人找车 · '+item.seats+' 人'}</span>

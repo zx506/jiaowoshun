@@ -631,12 +631,12 @@ test('广场和分享摘要不含个人信息，满座、取消、过期与已�
   assert.deepEqual((await p('board', {key:three.share.key})).items, [])
 })
 
-test('优先推荐两端 150 米内的同向行程，400 米外需另选，空座不足不拆组', async () => {
+test('优先推荐两端 150 米内的同向行程，800 米外需另选，空座不足不拆组', async () => {
   const [near, far, beyond, p] = await Promise.all([login(), login(), login(), login()])
   const fromGate = lat => trip('driver', {seats:2,from:{...from,lat}})
-  const f = await far('rides', fromGate(31.023))
+  const f = await far('rides', fromGate(31.026))
   const n = await near('rides', {...fromGate(31.021),departAt:Date.now()+14*minute})
-  const x = await beyond('rides', fromGate(31.024))
+  const x = await beyond('rides', fromGate(31.028))
   const rider = await p('rides', trip('passenger', {seats:2}))
   assert.deepEqual(rider.suggestions.map(item=>[item.id,item.near]), [[n.ride.id,true],[f.ride.id,false]])
   await p('request', {peerId:x.ride.id}, 409)
@@ -644,6 +644,28 @@ test('优先推荐两端 150 米内的同向行程，400 米外需另选，空�
   const small = await beyond('rides',trip('driver'))
   await p('request',{peerId:small.ride.id},409)
   await Promise.all([near,far,beyond,p].map(user=>user('cancel')))
+})
+
+test('起终点各自最多偏差 800 米，广场、分享、申请和确认使用同一限制', async () => {
+  const [driver, passenger] = await Promise.all([login(), login()])
+  const { ride, share } = await driver('rides', trip('driver'))
+  const north = (point, meters) => ({ ...point, lat: point.lat + meters * 180 / (6371000 * Math.PI) })
+  for (const outside of [{ from: north(from, 801) }, { to: north(to, 801) }]) {
+    const posted = await passenger('rides', trip('passenger', outside))
+    assert.deepEqual(posted.suggestions, [])
+    const listing = (await passenger('board')).items.find(r => r.id === ride.id)
+    assert.match(listing.reason, /800 米/)
+    assert.equal((await passenger('request', { peerId: ride.id }, 409)).error, listing.reason)
+    await passenger('cancel')
+  }
+  const atLimit = { from: north(from, 800), to: north(to, 800) }
+  const posted = await passenger('rides', trip('passenger', atLimit))
+  assert.equal(posted.suggestions[0]?.id, ride.id)
+  assert.equal(posted.suggestions[0].near, false)
+  assert.ok(!(await passenger('board', { key: share.key })).items[0].reason)
+  assert.equal((await confirm(driver, passenger)).remainingSeats, 0)
+  await passenger('cancel')
+  await driver('cancel')
 })
 
 test('一名乘客同时申请两辆车，首个确认生效，车主取消后不能继承早先申请', async () => {

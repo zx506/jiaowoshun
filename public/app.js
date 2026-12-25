@@ -1,5 +1,5 @@
 import {places, setRoute, pick, closePick, toggleFull, displayPeople, locate, inArea, fit, icon, escapeText as esc} from './map.js'
-import {matchesPlace} from './places.js'
+import {matchesPlace, maxEndpointMeters} from './places.js'
 import {rideViews} from './ride-ui.js'
 import {setupBoard} from './board.js'
 import {readDraft, writeDraft} from './profile.js'
@@ -337,7 +337,7 @@ $('trips').onclick=function trips(){
 $('help').onclick=()=>modal('使用帮助',`
   <h3>如何登录？</h3><p>用 @sjtu.edu.cn 邮箱接收验证码。首次登录需手动填写昵称和微信号或手机号。点击右上角头像可修改资料或退出登录。</p>
   <h3>如何顺路同行？</h3><p>选择乘客或车主，确认上车点、目的地、出发时间和人数。匹配成功后，同行者才能看到你的联系方式。</p>
-  <h3>如何找到同行者？</h3><p>发布后可以从顺路推荐或广场发出申请。时间相差不超过 15 分钟、同向、起终点各相距不超过 400 米且空座充足，才可申请。双方确认才占座，10 分钟未处理或停止接单时失效。</p>
+  <h3>如何找到同行者？</h3><p>发布后可以从顺路推荐或广场发出申请。双方行程同向、出发时间相差不超过 15 分钟、起点之间和终点之间各相距不超过 ${maxEndpointMeters} 米且空座充足，才可申请。双方确认才占座，10 分钟未处理或停止接单时失效。</p>
   <h3>如何上车？</h3><p>会合时点「我已到达上车点」。车主到达后，乘客或车主可逐组确认上车。所有人上车后由车主确认出发，不再接受新乘客。到站后乘客可分组完成，车主可结束整车行程。</p>
   <h3>怎样分享？</h3><p>在行程里点「分享微信群」，复制文案或链接。打开链接需登录校内邮箱，申请前可查看地点摘要、出发时间和人数。</p>
   <h3>如何标记我的位置？</h3><p>${gpsIssue||'请允许浏览器和网站访问位置。'}点击地图右侧的定位按钮，无法自动定位时可以手动选点。选择「仅在地图显示」不会把位置发送给其他人。</p>
