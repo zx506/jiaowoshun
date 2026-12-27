@@ -183,8 +183,8 @@ test('注册验证只签发限时凭据，设密码和资料后才可登录，�
   await d('profile', initial, 401)
   await d('board', {}, 401)
   const input = { email, ticket, ...initial, gender: 'female' }
-  for (const invalid of [{email:'wrong@sjtu.edu.cn'},{password:''},{password:'short'},
-    {password:' '.repeat(15)},{password:'x'.repeat(129)},{contact:'bad'},{gender:'unknown'}]) {
+  for (const invalid of [{email:'wrong@sjtu.edu.cn'},{password:''},{password:'short'},{password:'🚗'.repeat(5)},
+    {password:' '.repeat(6)},{password:'x'.repeat(129)},{contact:'bad'},{gender:'unknown'}]) {
     await d('auth/setup', {...input, ...invalid}, 400)
   }
   await d('auth/reset', input, 400)
@@ -274,7 +274,7 @@ test('改密需要当前密码并撤销其他会话，找回密码区分验证�
   const email = 'recover@sjtu.edu.cn'
   const d = await login(email), other = await login(email)
   const ride = await d('rides', trip('driver'))
-  const next = 'replacement password'
+  const next = 'pass06'
   const change = {currentPassword:password, password:next}
   await d('auth/change', {...change,currentPassword:'invalid'},401)
   await d('auth/change', change,409,'different@sjtu.edu.cn')

@@ -182,7 +182,7 @@ input:focus,textarea:focus{border-color:#5390ff;background:white}
 .password-field{position:relative}
 .password-field input{padding-right:62px}
 .password-field button{position:absolute;top:0;bottom:0;right:3px;width:56px;color:var(--blue);font-size:14px}
-.login-links{display:flex;justify-content:space-between;gap:8px}
+.login-links{display:flex;justify-content:flex-end;gap:8px}
 .login-links button{min-height:44px;color:var(--blue);font-size:14px}
 #content .login-links+.primary{margin-top:6px}
 .auth-secondary{margin-top:12px;font-size:16px}

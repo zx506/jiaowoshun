@@ -717,8 +717,8 @@ async function derivePassword(password, salt) {
 }
 
 async function encodePassword(password, email) {
-  if (typeof password !== 'string' || !password.trim() || [...password].length < 12 || [...password].length > 128) {
-    fail('登录密码请填写 12 至 128 个字符，不能全是空格')
+  if (typeof password !== 'string' || !password.trim() || [...password].length < 6 || [...password].length > 128) {
+    fail('登录密码请填写 6 至 128 个字符，不能全是空格')
   }
   if (password.trim().toLowerCase() === email) fail('请勿使用邮箱地址作为密码')
   const salt = randomBytes(16)
@@ -743,7 +743,7 @@ async function checkPassword(email, password, stored, req) {
     throw error
   }
   if (!parts || !timingSafeEqual(actual, Buffer.from(parts[2], 'hex'))) {
-    fail('邮箱或密码不正确。未设过密码的老用户请先设置密码', 401)
+    fail('邮箱或密码不正确', 401)
   }
   ipLimit.count--
   if (limits.get(key) === emailLimit) limits.delete(key)

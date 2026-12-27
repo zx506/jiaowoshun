@@ -7,8 +7,9 @@ const email='student@sjtu.edu.cn'
 test('新密码确认支持中文和空格，不接受过短、过长、纯空格或两次不一致的值', () => {
   const value = '欢迎来到交我顺 一起出发吧'
   assert.equal(passwordError(value,value),'')
+  assert.equal(passwordError('🚗'.repeat(6),'🚗'.repeat(6)),'')
   assert.match(passwordError(value,value+' '),/不一致/)
-  for (const invalid of ['short',' '.repeat(12),'🚗'.repeat(11),'a'.repeat(129)]) {
+  for (const invalid of ['short',' '.repeat(6),'🚗'.repeat(5),'a'.repeat(129)]) {
     assert.ok(passwordError(invalid,invalid))
   }
 })

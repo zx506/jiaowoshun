@@ -18,7 +18,7 @@ export function accountViews({$, icon, esc, state, modal, dialog, send, error, b
     return `<label for="${id}">${title}</label>
       <div class="password-field">
         <input id="${id}" type="password" required autocomplete="${existing?'current':'new'}-password"
-          placeholder="${existing?'请输入交我顺密码':id==='confirm-password'?'请再输入一次密码':'12 至 128 个字符'}">
+          placeholder="${existing?'请输入交我顺密码':id==='confirm-password'?'请再输入一次密码':'6 至 128 个字符'}">
         <button type="button" data-reveal="${id}" aria-label="显示${title}">显示</button>
       </div>`
   }
@@ -77,7 +77,6 @@ export function accountViews({$, icon, esc, state, modal, dialog, send, error, b
       ${emailField(email)}
       ${passwordField('password','登录密码',true)}
       <div class="login-links">
-        <button type="button" id="first-password">老用户首次设密</button>
         <button type="button" id="forgot">忘记密码？</button>
       </div>
       <button class="primary">登录</button>
@@ -88,7 +87,7 @@ export function accountViews({$, icon, esc, state, modal, dialog, send, error, b
       if(ok&&field.isConnected&&dialog.open)continueTo()
     })
     bindPasswords()
-    for(const [id,mode] of [['first-password','upgrade'],['register','register'],['forgot','reset']]){
+    for(const [id,mode] of [['register','register'],['forgot','reset']]){
       $(id).onclick=()=>{if(!busy())verifyEmail(mode,$('email').value,continueTo)}
     }
   }
