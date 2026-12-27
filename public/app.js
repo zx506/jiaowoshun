@@ -10,7 +10,7 @@ const dialog = document.querySelector('dialog')
 const sheet = $('sheet')
 const content = $('content')
 const minute=60000
-const draft={role:'passenger',from:places[0],to:places[1],seats:1,departAt:0,note:''}
+const draft={role:'passenger',from:places[2],to:places[1],seats:1,departAt:0,note:''}
 let state={ride:null,peers:[],user:null,counts:{driver:0,passenger:0}}, busy=false, toastTimer, refreshTimer, locationTimer
 const sessions=window.BroadcastChannel&&new BroadcastChannel('jiaowoshun.session')
 if(sessions)sessions.onmessage=()=>refresh()
