@@ -38,10 +38,10 @@ test('分享文案使用固定北京时间，不包含备注、账号、联系�
   assert.doesNotMatch(text,/私密|@|wx_test|车牌|31\.04|121\.4|北三门/)
 })
 
-test('找车信息在当前行程展示，不混入历史、分享和发车大厅，兼容未填写车辆的旧行程', () => {
+test('找车信息在当前行程展示，不混入历史、分享和发车大厅，兼容未填写车辆或型号的旧行程', () => {
   const views = rideViews(String, String, String)
-  const car = {...driver,gender:'female',vehicle:{plate:'沪AD12345',color:'湖蓝色'}}
-  const fields = /沪AD12345|湖蓝色|female|女/
+  const car = {...driver,gender:'female',vehicle:{plate:'沪AD12345',color:'湖蓝色',model:'特斯拉 Model Y'}}
+  const fields = /沪AD12345|湖蓝色|特斯拉|Model Y|female|女/
   assert.doesNotMatch(views.routeRow(car,''),fields)
   assert.doesNotMatch(shareText(car,'link'),fields)
   assert.doesNotMatch(views.historyRow({...car,completedAt:now}),fields)
@@ -50,7 +50,9 @@ test('找车信息在当前行程展示，不混入历史、分享和发车大�
   assert.match(views.vehicleInfo({ride:car,peers:[]}),/我的车辆/)
   const info = views.vehicleInfo({ride:rider,peers:[car]})
   assert.match(info,/沪AD12345/)
-  assert.match(info,/湖蓝色/)
+  assert.match(info,/湖蓝色 · 特斯拉 Model Y/)
+  const noModel = views.vehicleInfo({ride:rider,peers:[{...driver,vehicle:{plate:'沪A12345',color:'白色'}}]})
+  assert.match(noModel,/<b>白色<\/b>/)
 })
 
 test('发车大厅卡片显示主动上车按钮、我的发车和不可上车原因', () => {

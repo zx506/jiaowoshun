@@ -252,36 +252,47 @@ function summary(trip){
   return `<div class="mini-stops"><div><i></i>${esc(trip.from.name)}</div><div><i></i>${esc(trip.to.name)}</div></div>
     <div class="inline">${icon('clock-3')}${timeLabel(trip.departAt)}<span>·</span>${icon('users-round')}${trip.role==='driver'?'可载 ':''}${trip.seats} 人</div>`
 }
-const {login, center, requirePassword, contactFields, rememberContact}=accountViews({
+const {login, center, requirePassword, contactFields, rememberContact, vehicleFields, vehicleInput}=accountViews({
   $, icon, esc, state:()=>state, modal, dialog, send, error, busy:()=>busy
 })
 
 function confirmTrip(){
   if(state.ride)return $('trips').click()
-  const {email}=state.user
+  const {email,vehicle:savedVehicle}=state.user
   const needsVehicle=isDriver()
   const action=target?(needsVehicle?'发布并邀请乘客':'发布并申请同行'):(needsVehicle?'确认发布行程':'确认发布约车')
   const pending=readDraft(email)
+  let customVehicle=false
+  const editVehicleHtml=(current,checked)=>`${vehicleFields(current)}
+    <label class="save-vehicle"><input type="checkbox" id="save-vehicle" ${checked?'checked':''}><span>${savedVehicle?'同时更新为常用车辆':'保存为常用车辆（下次免填写）'}</span></label>`
+  const savedVehicleHtml=savedVehicle?`<div class="vehicle-info saved-vehicle">
+    <div class="saved-vehicle-head"><span>${icon('car-front')}常用车辆</span>
+      <button type="button" id="edit-trip-vehicle">临时修改</button></div>
+    <strong>${esc(savedVehicle.plate)}</strong>
+    <b>${esc([savedVehicle.color,savedVehicle.model].filter(Boolean).join(' · '))}</b>
+  </div>`:''
   modal('确认行程',`<p class="account-email">${icon('shield-check')}${esc(email)}</p>
     ${summary(draft)}
     ${pending?'<p>已恢复上次未保存的输入。</p>':''}
     ${contactFields(pending||state.user)}
-    ${needsVehicle?`<div class="vehicle-fields">
-      <div><label for="plate">车牌号</label>
-        <input id="plate" required maxlength="16" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="沪A12345"></div>
-      <div><label for="car-color">车身颜色</label>
-        <input id="car-color" required maxlength="10" autocomplete="off" list="colors" placeholder="如白色">
-        <datalist id="colors">${['白色','黑色','灰色','银色','蓝色','红色','绿色','棕色','金色','黄色','紫色','橙色'].map(c=>'<option value="'+c+'"></option>').join('')}</datalist></div>
-    </div>`:''}
-    <div class="privacy">${icon('shield-check')}${needsVehicle?'车牌和颜色只向本趟已确认的乘客展示':'双方确认后，同行者可见昵称和联系方式'}</div>
+    ${needsVehicle?`<div id="trip-vehicle-slot">${savedVehicle?savedVehicleHtml:editVehicleHtml(null,true)}</div>`:''}
+    <div class="privacy">${icon('shield-check')}${needsVehicle?'车牌、颜色和型号只向本趟已确认的乘客展示':'双方确认后，同行者可见昵称和联系方式'}</div>
     <p class="sub">${needsVehicle?'发车摘要在发车大厅可见，同学可直接上车，也可以在约车界面发布需求后互相申请。':'行程发布后，可从顺路推荐寻找车主或等待车主邀请。'}昵称和联系方式存入账号。确认同行或上车后，本设备如已获定位授权，会立即向${needsVehicle?'已确认的乘客':'车主'}共享位置。预约行程也一样，可随时停止。</p>
     <button class="primary">${action}</button>`,async()=>{
     if(state.ride)return
     const data={name:$('nickname').value.trim(),contact:$('contact').value.trim()}
     if(!data.name||!data.contact)return error('请填写昵称和联系方式。')
-    if(needsVehicle)data.vehicle={plate:$('plate').value.trim(),color:$('car-color').value.trim()}
+    if(needsVehicle&&(!savedVehicle||customVehicle)){
+      data.vehicle=vehicleInput()
+      if($('save-vehicle')?.checked)data.saveVehicle=true
+    }
     await send('rides',{...draft,...data,targetId:target?.item.id,departAt:draft.departAt||Date.now()})
   })
+  if($('edit-trip-vehicle'))$('edit-trip-vehicle').onclick=()=>{
+    customVehicle=true
+    $('trip-vehicle-slot').innerHTML=editVehicleHtml(savedVehicle,false)
+    $('plate').focus()
+  }
   rememberContact(email)
 }
 $('publish').onclick=()=>{
@@ -340,8 +351,8 @@ $('trips').onclick=function trips(){
 }
 $('help').onclick=()=>modal('使用帮助',`
   <h3>如何登录？</h3><p>用 @sjtu.edu.cn 邮箱和交我顺密码登录。注册时先验证邮箱，再设置密码并填写昵称和联系方式。以前用验证码登录的同学，请点「老用户首次设密」，用原邮箱验证后即可保留资料和行程。忘记密码可通过邮箱重置。</p>
-  <h3>怎样修改资料？</h3><p>点右上角头像进入个人中心，可查看行程、设置或修改密码、退出登录。没有进行中的行程时可编辑资料。性别默认不透露，填写后只在会合并确认上车后向对应的车主或乘客展示。</p>
-  <h3>如何顺路同行？</h3><p>选择乘客或车主，确认上车点、目的地、出发时间和人数。车主还需填写本次车牌号和车身颜色。双方确认后，乘客可在行程面板或「我的行程」查看车辆信息。</p>
+  <h3>怎样修改资料？</h3><p>点右上角头像进入个人中心，可查看行程、管理常用车辆、设置或修改密码、退出登录。没有进行中的行程时可编辑资料，常用车辆可随时管理，保存后发车时自动带出，不会改动已发布的行程。性别默认不透露，填写后只在会合并确认上车后向对应的车主或乘客展示。</p>
+  <h3>如何顺路同行？</h3><p>选择乘客或车主，确认上车点、目的地、出发时间和人数。车主可先在个人中心保存车牌、颜色和型号，发车时自动带出，也可临时修改。双方确认后，乘客可在行程面板或「我的行程」查看车辆信息。</p>
   <h3>如何找到同行者？</h3><p>在「发车大厅」里乘客只能看到车主发车并可直接点「上车」。退出大厅回到约车界面后，乘客也可以选择「我是乘客」发布找车行程。同向、出发时间相差不超过 15 分钟、起终点各相距不超过 ${maxEndpointMeters} 米且空座充足时，双方会收到顺路推荐并可互相申请（10 分钟未处理或停止接单时失效）。</p>
   <h3>如何上车？</h3><p>车主计划出发前 10 分钟起，到达约定地点后点「我已到达上车点」。车主到达后，乘客或车主可逐组确认上车。所有人上车后由车主确认出发，不再接受新乘客。到站后乘客可分组完成，车主可结束整车行程。</p>
   <h3>怎样分享？</h3><p>车主在行程里点「分享微信群」，复制文案或链接。打开链接需登录校内邮箱，上车前可查看地点摘要、发车时间和余座，登录后可直接上车。</p>
@@ -377,7 +388,7 @@ function joinShuttle(item){
     <textarea id="join-note" rows="2" maxlength="120" placeholder="例如：在南门外等，带一件行李"></textarea>
     ${contactFields(person)}
     <div class="privacy">${icon('shield-check')}上车后将跟随车主行程，双方可私聊并查看联系方式</div>
-    <p class="sub">确认上车后即可查看车牌和颜色。已获定位授权的本设备会立即向车主共享位置，预约车次也一样，可随时停止。</p>
+    <p class="sub">确认上车后即可查看车牌、颜色和型号。已获定位授权的本设备会立即向车主共享位置，预约车次也一样，可随时停止。</p>
     <button class="primary">确认上车</button>`,async()=>{
       const data={
         driverId:item.id,
@@ -449,7 +460,7 @@ function decide(id,decision){
   if(!r)return refresh()
   const rideId=state.ride.id
   const [title,text]={
-    accept:['同意同行','同意后按整组人数扣座，双方可私聊和查看联系方式，乘客可查看车牌和颜色。已获定位授权的发布设备会立即共享位置，包括预约行程。可随时停止共享。'],
+    accept:['同意同行','同意后按整组人数扣座，双方可私聊和查看联系方式，乘客可查看车牌、颜色和型号。已获定位授权的发布设备会立即共享位置，包括预约行程。可随时停止共享。'],
     decline:['婉拒申请','这两条行程之间将不再互相推荐。'],
     withdraw:['撤回申请','对方将无法再同意这次申请，你可以继续寻找其他同行者。']
   }[decision]

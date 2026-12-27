@@ -1,4 +1,6 @@
-import {genderLabel, passwordError, readDraft, writeDraft} from './profile.js'
+import {genderLabel, passwordError, readDraft, vehicleSummary, writeDraft} from './profile.js'
+
+const carColors=['白色','黑色','灰色','银色','蓝色','红色','绿色','棕色','金色','黄色','紫色','橙色']
 
 export function accountViews({$, icon, esc, state, modal, dialog, send, error, busy}) {
   let lastEmail='', resendAt=0
@@ -53,6 +55,20 @@ export function accountViews({$, icon, esc, state, modal, dialog, send, error, b
   function profileData() {
     return { name:$('nickname').value.trim(), contact:$('contact').value.trim(),
       gender:dialog.querySelector('input[name="gender"]:checked')?.value||null }
+  }
+  function vehicleFields(vehicle) {
+    return `<div class="vehicle-fields">
+      <div><label for="plate">车牌号</label>
+        <input id="plate" required maxlength="16" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="沪A12345" value="${esc(vehicle?.plate||'')}"></div>
+      <div><label for="car-color">车身颜色</label>
+        <input id="car-color" required maxlength="10" autocomplete="off" list="colors" placeholder="如白色" value="${esc(vehicle?.color||'')}">
+        <datalist id="colors">${carColors.map(c=>'<option value="'+c+'"></option>').join('')}</datalist></div>
+      <div class="vehicle-model"><label for="car-model">车辆型号（选填）</label>
+        <input id="car-model" maxlength="30" autocomplete="off" placeholder="如特斯拉 Model Y、比亚迪汉" value="${esc(vehicle?.model||'')}"></div>
+    </div>`
+  }
+  function vehicleInput() {
+    return { plate:$('plate').value.trim(), color:$('car-color').value.trim(), model:$('car-model').value.trim() }
   }
 
   function login(continueTo, email=lastEmail, notice='') {
@@ -200,6 +216,35 @@ export function accountViews({$, icon, esc, state, modal, dialog, send, error, b
     }
   }
 
+  function editVehicle() {
+    const {user,ride}=state()
+    const current=user.vehicle
+    modal('车辆信息',`${identity(user.email)}
+      <p>填写后用于发车和接车时向已确认的乘客展示，下次发车免重复填写。${ride?'不会改动已发布的行程。':''}</p>
+      ${vehicleFields(current)}
+      <div class="privacy">${icon('shield-check')}车牌、颜色和型号只向本趟已确认的乘客展示</div>
+      <button class="primary">保存车辆信息</button>
+      ${current?'<button type="button" class="text-action danger-text" id="clear-vehicle">删除车辆信息</button>':''}
+      <button type="button" id="back-center" class="text-action">返回个人中心</button>`,async()=>{
+      const field=$('plate')
+      const vehicle=vehicleInput()
+      if(!vehicle.plate||!vehicle.color)return error('请填写车牌号和车身颜色。')
+      if(await send('vehicle',{vehicle})&&field.isConnected&&dialog.open){
+        center('车辆信息已保存。')
+      }
+    })
+    if($('clear-vehicle'))$('clear-vehicle').onclick=async()=>{
+      const field=$('plate')
+      if(await send('vehicle',{vehicle:null})&&field.isConnected&&dialog.open){
+        center('已删除车辆信息。')
+      }
+    }
+    $('back-center').onclick=()=>{
+      if(busy())return
+      center()
+    }
+  }
+
   function center(notice='') {
     const {user,ride,canShareLocation}=state()
     if(!user)return login(()=>center())
@@ -214,16 +259,19 @@ export function accountViews({$, icon, esc, state, modal, dialog, send, error, b
       <dl class="account-data">
         <div><dt>微信号或手机号</dt><dd>${esc(user.contact)}</dd></div>
         <div><dt>性别</dt><dd>${genderLabel(user.gender)||'不透露'}</dd></div>
+        <div><dt>常用车辆</dt><dd>${user.vehicle?esc(vehicleSummary(user.vehicle)):'未填写'}</dd></div>
       </dl>
       ${user.needsPassword?'<p class="auth-notice">下次发布行程或从大厅上车前，请用原邮箱设置登录密码。已有行程不受影响。</p>':''}
       <div class="account-actions">
         ${action('edit-profile','user-round','编辑资料',!!ride)}
+        ${action('manage-vehicle','car-front','车辆信息')}
         ${action('account-trips','clipboard-list','我的行程')}
         ${action('change-password','shield-check',user.needsPassword?'首次设置密码':'修改密码')}
       </div>
       ${ride?`<p class="field-hint">行程结束后可编辑资料。退出登录会保留行程${canShareLocation?'并停止本次位置共享':''}。</p>`:''}
       <button type="button" class="text-action" id="logout">退出登录</button>`)
     $('edit-profile').onclick=editProfile
+    $('manage-vehicle').onclick=editVehicle
     $('account-trips').onclick=()=>$('trips').click()
     $('change-password').onclick=()=>user.needsPassword
       ? verifyEmail('upgrade',user.email,()=>center('登录密码已设置。'))
@@ -238,5 +286,5 @@ export function accountViews({$, icon, esc, state, modal, dialog, send, error, b
     continueTo()
   }
 
-  return {login, center, requirePassword, contactFields, rememberContact}
+  return {login, center, requirePassword, contactFields, rememberContact, vehicleFields, vehicleInput}
 }

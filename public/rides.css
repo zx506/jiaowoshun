@@ -60,14 +60,21 @@ dialog:has(.board-view){width:min(510px,calc(100vw - 32px))}
 .steps [aria-current=step]{font-weight:650}
 .steps [aria-current=step]:before{box-shadow:0 0 0 4px #dfebff}
 #share-text{margin-top:14px;line-height:1.65;overflow-wrap:anywhere;font-size:15px;resize:none}
-.vehicle-fields{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:10px}
+.vehicle-fields{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:0 10px}
 .vehicle-fields input{padding-inline:10px}
+.vehicle-model{grid-column:1/-1}
 #plate{text-transform:uppercase}
+.save-vehicle{display:flex;align-items:center;gap:8px;margin:12px 0 0;font-weight:400;color:var(--gray);cursor:pointer}
+.save-vehicle input{width:18px;height:18px;min-height:0;padding:0;margin:0;flex:none;appearance:auto;accent-color:var(--blue)}
+.saved-vehicle{margin:15px 0 0}
+.saved-vehicle-head{display:flex;align-items:center;justify-content:space-between;flex-basis:100%}
+.saved-vehicle-head button{color:var(--blue);font-size:13px;font-weight:600;min-height:28px;padding:0 2px}
 .vehicle-info{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;padding:10px 12px;margin:8px 0;background:#edf4ff;color:#174ba8;border-radius:12px}
 .vehicle-info span{display:inline-flex;align-items:center;gap:5px;font-size:13px}
 .vehicle-info svg{width:17px;height:17px}
 .vehicle-info strong{font-size:18px;letter-spacing:.04em;font-variant-numeric:tabular-nums}
 .vehicle-info b{margin-left:auto;font-size:14px;color:#243650;overflow-wrap:anywhere}
+.danger-text{color:#bd3f3a}
 #trip-vehicle{grid-column:1/-1}
 #trip-vehicle .vehicle-info{margin:0 0 12px;background:white}
 .current-trip{padding:15px 16px 9px;background:var(--light);border-radius:16px;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}

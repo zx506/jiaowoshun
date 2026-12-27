@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { readDraft, writeDraft, passwordError, genderLabel } from '../public/profile.js'
+import { readDraft, writeDraft, passwordError, genderLabel, vehicleSummary } from '../public/profile.js'
 
 const email='student@sjtu.edu.cn'
 
@@ -19,6 +19,12 @@ test('仅显示服务器提供的已确认同行性别，未填写时不展示�
   for (const item of [null,undefined,'', '<unknown>', 'constructor']) assert.equal(genderLabel(item),'')
 })
 
+test('车辆摘要兼容有无型号，未填写时返回空字符串', () => {
+  assert.equal(vehicleSummary(null),'')
+  assert.equal(vehicleSummary({plate:'沪A12345',color:'白色'}),'沪A12345 · 白色')
+  assert.equal(vehicleSummary({plate:'沪AD12345',color:'黑色',model:'特斯拉 Model Y'}),'沪AD12345 · 黑色 · 特斯拉 Model Y')
+})
+
 test('仅同一账号可恢复本页未保存的昵称和联系方式，关闭表单时清除', () => {
   const items=new Map()
   const storage={
@@ -30,6 +36,7 @@ test('仅同一账号可恢复本页未保存的昵称和联系方式，关闭�
   const draft={name:'修改中',contact:''}
   assert.equal(readDraft(email),undefined)
   assert.ok(writeDraft(email,{...draft,location:{lat:31},note:'行程备注',gender:'female',
+    vehicle:{plate:'沪A12345',color:'白色',model:'Model Y'},
     password:'example',currentPassword:'secret',code:'123456',ticket:'verification'}))
   assert.deepEqual(JSON.parse(items.get('jiaowoshun.draft')),{email,...draft})
   assert.deepEqual(readDraft(email),draft)

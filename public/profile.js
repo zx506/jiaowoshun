@@ -10,6 +10,10 @@ export function genderLabel(value){
   return value==='male'?'男':value==='female'?'女':''
 }
 
+export function vehicleSummary(vehicle){
+  return vehicle?[vehicle.plate,vehicle.color,vehicle.model].filter(Boolean).join(' · '):''
+}
+
 export function readDraft(email){
   try{
     const value=JSON.parse(sessionStorage.getItem(key))

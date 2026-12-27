@@ -120,7 +120,7 @@ test('旧账号用原邮箱补设密码，保留编号、资料、历史行程�
   const db = new DatabaseSync(process.env.DB_PATH)
   const d = device(undefined, 'jws_session=' + oldToken, legacyEmail)
   try {
-    const account = { email: legacyEmail, name: '老同学', contact: 'legacy_1', gender: null }
+    const account = { email: legacyEmail, name: '老同学', contact: 'legacy_1', gender: null, vehicle: null }
     assert.deepEqual((await d()).user, { ...account, needsPassword: true })
     for (const role of ['driver', 'passenger']) await d('rides', trip(role), 403)
     await d('join', joinData(1), 403)
@@ -189,7 +189,7 @@ test('注册验证只签发限时凭据，设密码和资料后才可登录，�
   }
   await d('auth/reset', input, 400)
   const state = await d('auth/setup', input)
-  assert.deepEqual(state.user, {email, name:initial.name, contact:initial.contact, gender:'female', needsPassword:false})
+  assert.deepEqual(state.user, {email, name:initial.name, contact:initial.contact, gender:'female', vehicle:null, needsPassword:false})
   assert.doesNotMatch(JSON.stringify(state), /passwordHash|campus rider example|scrypt|ticket/)
   await device()('auth/setup', input, 400)
   await d('profile', {...initial, gender:'invalid'}, 400)
@@ -398,7 +398,7 @@ test('资料和行程跨设备同步，退出仅撤销当前会话，过期后�
   await d('profile', profile)
   t.mock.timers.tick(minute)
   const other = await login(email)
-  assert.deepEqual((await other()).user, { email, ...profile, gender: null, needsPassword: false })
+  assert.deepEqual((await other()).user, { email, ...profile, gender: null, vehicle: null, needsPassword: false })
   const { ride } = await d('rides', trip('driver'))
   assert.deepEqual((await other()).ride, ride)
   await other('rides', trip('passenger'), 409)
@@ -979,39 +979,88 @@ test('一名乘客同时申请两辆车，首个确认生效，车主取消后�
   await p('cancel')
 })
 
-test('发布车主行程必须填写车辆，规范普通与新能源号牌，乘客无法冒充车主填车牌', async () => {
+test('发布车主行程必须填写车辆，规范普通与新能源号牌及可选型号，乘客无法冒充车主填车牌', async () => {
   const d = await login()
   const vehicle = { plate:'沪A12345', color:'蓝色' }
   for (const bad of [null, undefined, {}, {...vehicle,plate:'A12345'}, {...vehicle,plate:'沪A<script>'},
-    {...vehicle,plate:'沪A1234567'}, {...vehicle,color:' '}, {...vehicle,color:'<img>'}, {...vehicle,color:1}]) {
+    {...vehicle,plate:'沪A1234567'}, {...vehicle,color:' '}, {...vehicle,color:'<img>'}, {...vehicle,color:1},
+    {...vehicle,model:'<script>'}, {...vehicle,model:'型'.repeat(31)}, {...vehicle,model:123}]) {
     await d('rides', trip('driver',{ vehicle:bad }), 400)
   }
   for (const [plate, expected] of [[' 沪ａ·１２３４５ ', '沪A12345'], ['苏b d12345','苏BD12345']]) {
     const state = await d('rides', trip('driver',{ vehicle:{plate,color:' 蓝色 ',extra:'忽略'} }))
     assert.deepEqual(state.ride.vehicle, {plate:expected, color:'蓝色'})
-    assert.ok(!('vehicle' in state.user))
+    assert.equal(state.user.vehicle, null)
     await d('cancel')
   }
-  const passenger = await d('rides', trip('passenger',{ vehicle }))
+  const withModel = await d('rides', trip('driver',{ vehicle:{...vehicle, model:' 特斯拉 Model Y '}, saveVehicle:true }))
+  assert.deepEqual(withModel.ride.vehicle, {...vehicle, model:'特斯拉 Model Y'})
+  assert.deepEqual(withModel.user.vehicle, {...vehicle, model:'特斯拉 Model Y'})
+  await d('cancel')
+  const passenger = await d('rides', trip('passenger',{ vehicle:{plate:'沪B54321',color:'红色',model:'汉'}, saveVehicle:true }))
   assert.ok(!('vehicle' in passenger.ride))
+  assert.deepEqual(passenger.user.vehicle, {...vehicle, model:'特斯拉 Model Y'})
+  await d('cancel')
+})
+
+test('个人中心可保存、更新和删除常用车辆，发车自动带出且不影响已发布行程及隐私边界', async () => {
+  const [d, p, other] = await Promise.all([login(), login(), login()])
+  await device()('vehicle', { vehicle: { plate:'沪A12345', color:'白色' } }, 401)
+  for (const bad of [{}, { vehicle: { plate:'bad', color:'白色' } }, { vehicle: { plate:'沪A12345', color:'白色', model:'<img>' } }]) {
+    await d('vehicle', bad, 400)
+  }
+  const saved = { plate:'沪AD67890', color:'珍珠白', model:'比亚迪汉 EV' }
+  const afterSave = await d('vehicle', { vehicle: { plate:' 沪ａｄ·６７８９０ ', color:' 珍珠白 ', model:' 比亚迪汉 EV ' } })
+  assert.deepEqual(afterSave.user.vehicle, saved)
+  // 未提供 vehicle 字段时自动使用个人中心保存的常用车辆。
+  const car = await d('rides', trip('driver', { vehicle: undefined, seats: 2 }))
+  assert.deepEqual(car.ride.vehicle, saved)
+  const privateFields = /沪AD67890|珍珠白|比亚迪汉 EV|"vehicle"/
+  assert.doesNotMatch(JSON.stringify(await other('board')), privateFields)
+  assert.doesNotMatch(JSON.stringify(car.share), privateFields)
+  const joined = await p('join', joinData(car.ride.id))
+  assert.deepEqual(joined.peers[0].vehicle, saved)
+  // 进行中修改或删除常用车辆，不会改变已发布行程里的车辆快照。
+  const updated = { plate:'沪B11111', color:'黑色', model:'小米 SU7' }
+  assert.deepEqual((await d('vehicle', { vehicle: updated })).user.vehicle, updated)
+  assert.deepEqual((await d()).ride.vehicle, saved)
+  assert.deepEqual((await p()).peers[0].vehicle, saved)
+  assert.equal((await d('vehicle', { vehicle: null })).user.vehicle, null)
+  assert.deepEqual((await d()).ride.vehicle, saved)
+  await p('cancel')
+  await d('cancel')
+  // 删除常用车辆后，再次发车必须填写车辆信息。
+  await d('rides', trip('driver', { vehicle: undefined }), 400)
+  // 临时覆盖车牌但不勾选更新常用车辆。
+  await d('vehicle', { vehicle: updated })
+  const temp = { plate:'沪C22222', color:'银色' }
+  const tempRide = await d('rides', trip('driver', { vehicle: temp }))
+  assert.deepEqual(tempRide.ride.vehicle, temp)
+  assert.deepEqual(tempRide.user.vehicle, updated)
   await d('cancel')
 })
 
 test('车辆只给车主和已确认乘客，申请、广场、分享、解除和历史均不返回', async () => {
   const [d,p,other] = await Promise.all([login(),login(),login()])
-  const vehicle = {plate:'沪AD67890',color:'珍珠白'}
-  const privateFields = /沪AD67890|珍珠白|"vehicle"/
+  const vehicle = {plate:'沪AD67890',color:'珍珠白',model:'Model Y'}
+  const privateFields = /沪AD67890|珍珠白|Model Y/
+  const noVehicleKey = /"vehicle"/
   const car = await d('rides',trip('driver',{vehicle,seats:2}))
   const posted = await p('rides',trip('passenger'))
   const waiting = await p('request',{peerId:car.ride.id})
-  for (const item of [car.share,posted,waiting,await other('board'),await p('board',{key:car.share.key})]) {
+  for (const item of [car.share,posted.ride,posted.peers,posted.suggestions,waiting.requests,
+    await other('board'),await p('board',{key:car.share.key})]) {
     assert.doesNotMatch(JSON.stringify(item),privateFields)
+    assert.doesNotMatch(JSON.stringify(item),noVehicleKey)
   }
   await d('respond',{requestId:waiting.requests[0].id,decision:'accept'})
   assert.deepEqual((await p()).peers[0].vehicle,vehicle)
   assert.doesNotMatch(JSON.stringify(await other('board')),privateFields)
+  assert.doesNotMatch(JSON.stringify(await other('board')),noVehicleKey)
   await d('unpair',{peerId:posted.ride.id})
-  assert.doesNotMatch(JSON.stringify(await p()),privateFields)
+  const unpaired = await p()
+  assert.doesNotMatch(JSON.stringify(unpaired),privateFields)
+  assert.doesNotMatch(JSON.stringify(unpaired.peers),noVehicleKey)
   await p('cancel')
   await other('rides',trip('passenger'))
   await confirm(d,other)
@@ -1019,8 +1068,12 @@ test('车辆只给车主和已确认乘客，申请、广场、分享、解除�
   await other('complete')
   await d('complete')
   for (const client of [other,d]) {
-    assert.doesNotMatch(JSON.stringify(await client()),privateFields)
-    assert.doesNotMatch(JSON.stringify(await client('history')),privateFields)
+    const state = await client()
+    assert.doesNotMatch(JSON.stringify(state),privateFields)
+    assert.doesNotMatch(JSON.stringify(state.peers),noVehicleKey)
+    const past = await client('history')
+    assert.doesNotMatch(JSON.stringify(past),privateFields)
+    assert.doesNotMatch(JSON.stringify(past),noVehicleKey)
   }
 })
 

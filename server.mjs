@@ -26,7 +26,8 @@ db.exec(`
     name TEXT NOT NULL,
     contact TEXT NOT NULL,
     gender TEXT CHECK (gender IN ('male','female')),
-    passwordHash TEXT
+    passwordHash TEXT,
+    vehicle TEXT
   );
   CREATE TABLE IF NOT EXISTS sessions (
     digest TEXT PRIMARY KEY,
@@ -112,6 +113,7 @@ db.exec(`
 const accountColumns = db.prepare('PRAGMA table_info(accounts)').all().map(c => c.name)
 if (!accountColumns.includes('gender')) db.exec("ALTER TABLE accounts ADD COLUMN gender TEXT CHECK (gender IN ('male','female'))")
 if (!accountColumns.includes('passwordHash')) db.exec('ALTER TABLE accounts ADD COLUMN passwordHash TEXT')
+if (!accountColumns.includes('vehicle')) db.exec('ALTER TABLE accounts ADD COLUMN vehicle TEXT')
 
 function fail(message, status = 400) {
   throw Object.assign(new Error(message), { status })
@@ -229,7 +231,7 @@ function stop(point) {
   return { ...coords(point), name: field(point.name, '地点名称', 60) }
 }
 
-// 只校验常见车牌的输入格式，不作车辆认证。信息随本次活动行程清除。
+// 只校验常见车牌与车辆展示信息的输入格式，不作车辆认证。行程内保存发布时的快照。
 function vehicleInfo(vehicle) {
   const plate = field(vehicle?.plate, '车牌号', 16).normalize('NFKC').toUpperCase().replace(/[\s·•.-]/g, '')
   if (!/^[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼][A-HJ-NP-Z][A-HJ-NP-Z0-9]{5,6}$/.test(plate)) {
@@ -237,10 +239,21 @@ function vehicleInfo(vehicle) {
   }
   const color = field(vehicle?.color, '车身颜色', 10)
   if (!/^[\p{Script=Han}a-zA-Z]+$/u.test(color)) fail('请用文字填写车身颜色，例如白色或深灰色')
-  return { plate, color }
+  if (vehicle?.model != null && typeof vehicle.model !== 'string') fail('车辆型号格式有误')
+  const model = (vehicle?.model ?? '').trim()
+  if (model.length > 30) fail('车辆型号最多 30 个字符')
+  if (model && !/^[\p{Script=Han}a-zA-Z0-9\s./+()（）·-]+$/u.test(model)) {
+    fail('车辆型号请填写常见文字、数字或符号，例如特斯拉 Model Y')
+  }
+  return model ? { plate, color, model } : { plate, color }
 }
 
-function validateTrip(data, now) {
+function parseVehicle(raw) {
+  if (!raw) return null
+  try { return JSON.parse(raw) } catch { return null }
+}
+
+function validateTrip(data, now, savedVehicle) {
   const { role, seats, departAt } = data
   if (!['driver', 'passenger'].includes(role)) fail('请选择司机或乘客')
   if (!Number.isInteger(seats) || seats < 1 || seats > 4) fail('人数必须在 1 至 4 之间')
@@ -252,7 +265,9 @@ function validateTrip(data, now) {
   if (from.lat === to.lat && from.lng === to.lng) fail('出发地和目的地不能相同')
   if (data.note != null && (typeof data.note !== 'string' || data.note.length > 120)) fail('备注最多 120 个字符')
   const trip = { role, from, to, departAt, seats, note: data.note?.trim() || '' }
-  if (role === 'driver') trip.vehicle = vehicleInfo(data.vehicle)
+  if (role === 'driver') {
+    trip.vehicle = data.vehicle === undefined && savedVehicle ? savedVehicle : vehicleInfo(data.vehicle)
+  }
   return trip
 }
 
@@ -533,7 +548,7 @@ function progress(path, data, { mine, peers, driver }, now) {
 }
 
 function action(path, data, owner, now, user, digest) {
-  if (path === '/api/state') return
+  if (path === '/api/state' || path === '/api/vehicle') return
   const snapshot = rides(owner)
   const { mine, driver } = snapshot
   if (path === '/api/profile') {
@@ -542,7 +557,11 @@ function action(path, data, owner, now, user, digest) {
   }
   if (path === '/api/rides') {
     if (mine) fail('你已有进行中的行程，请先完成或取消', 409)
-    const trip = { ...validateTrip(data, now), name: user.name, contact: user.contact }
+    const trip = { ...validateTrip(data, now, user.vehicle), name: user.name, contact: user.contact }
+    if (trip.role === 'driver' && data.saveVehicle === true && data.vehicle !== undefined) {
+      saveVehicle.run(JSON.stringify(trip.vehicle), user.email)
+      user.vehicle = trip.vehicle
+    }
     const { lastInsertRowid } = db.prepare('INSERT INTO flow_rides(owner, trip, shareKey) VALUES (?, ?, ?)')
       .run(owner, JSON.stringify(trip), randomBytes(16).toString('hex'))
     db.prepare('INSERT INTO flow_sources(rideId, sessionDigest) VALUES (?, ?)').run(lastInsertRowid, digest)
@@ -620,8 +639,9 @@ const completedTrips = db.prepare(`
     SELECT 'passenger', passengerRide, seats, completedAt
     FROM ride_history WHERE passengerAccount = $owner
   ) ORDER BY completedAt DESC, tripId DESC LIMIT $limit OFFSET $offset`)
-const account = db.prepare('SELECT id, name, contact, gender, passwordHash FROM accounts WHERE email = ?')
+const account = db.prepare('SELECT id, name, contact, gender, passwordHash, vehicle FROM accounts WHERE email = ?')
 const saveAccount = db.prepare('UPDATE accounts SET name = ?, contact = ?, gender = ? WHERE email = ?')
+const saveVehicle = db.prepare('UPDATE accounts SET vehicle = ? WHERE email = ?')
 function transact(path, data, email, digest, now) {
   db.exec('BEGIN IMMEDIATE')
   try {
@@ -634,9 +654,13 @@ function transact(path, data, email, digest, now) {
       if (path === '/api/profile' && data.gender !== undefined) person.gender = genderValue(data.gender)
       saveAccount.run(person.name, person.contact, person.gender, email)
     }
+    if (path === '/api/vehicle') {
+      person.vehicle = data.vehicle === null ? null : JSON.stringify(vehicleInfo(data.vehicle))
+      saveVehicle.run(person.vehicle, email)
+    }
     const owner = person?.id ?? null
     const user = person ? { email, name: person.name, contact: person.contact,
-      gender: person.gender, needsPassword: !person.passwordHash } : null
+      gender: person.gender, vehicle: parseVehicle(person.vehicle), needsPassword: !person.passwordHash } : null
     if (path === '/api/history') {
       const { offset = 0 } = data
       if (!Number.isSafeInteger(offset) || offset < 0) fail('无效的历史行程分页位置')
@@ -803,7 +827,7 @@ async function authenticate(path, input, req, sessionEmail, digest, setSession) 
 }
 
 const posts = ['/api/rides', '/api/join', '/api/cancel', '/api/complete', '/api/location', '/api/messages', '/api/profile',
-  '/api/board', '/api/history', '/api/request', '/api/respond', '/api/arrive', '/api/boarded', '/api/depart', '/api/unpair',
+  '/api/vehicle', '/api/board', '/api/history', '/api/request', '/api/respond', '/api/arrive', '/api/boarded', '/api/depart', '/api/unpair',
   '/api/auth/code', '/api/auth/verify', '/api/auth/setup', '/api/auth/login', '/api/auth/reset',
   '/api/auth/change', '/api/auth/logout']
 async function api(req, res, path) {

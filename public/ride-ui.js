@@ -37,10 +37,11 @@ export function rideViews(icon, esc, timeLabel) {
     const car = driving ? ride : peers.find(p => p.role === 'driver')
     if (!car) return ''
     if (!car.vehicle) return driving ? '' : '<p class="sub">车主未填写车辆信息，请通过在线聊天确认。</p>'
-    const {plate,color} = car.vehicle
+    const {plate,color,model} = car.vehicle
+    const detail = [color,model].filter(Boolean).join(' · ')
     return `<div class="vehicle-info">
       <span>${icon('car-front')}${driving?'我的车辆':'同行车辆'}</span>
-      <strong>${esc(plate)}</strong><b>${esc(color)}</b>
+      <strong>${esc(plate)}</strong><b>${esc(detail)}</b>
     </div>`
   }
   function historyRow({role, seats, completedAt}) {
