@@ -83,6 +83,14 @@ test('预约已可共享位置时，报到按钮仍按到达时间开放', () =>
   assert.match(journey({...state,arrivalReady:true,canShareLocation:false}).next,/我已到达上车点/)
 })
 
+test('确认上车按实际乘客人数区分单人和多人，车主代确认时使用对应乘客组人数', () => {
+  const {boardingPrompt} = rideViews(String, String, String)
+  assert.equal(boardingPrompt(rider), '请确认你已上车。')
+  assert.equal(boardingPrompt({...rider,seats:2}), '请确认你们一行 2 人已经全部上车。')
+  assert.equal(boardingPrompt(driver, {...rider,name:'小禾'}), '请确认小禾（1 人）已上车。')
+  assert.equal(boardingPrompt(driver, {...rider,name:'小禾',seats:2}), '请确认小禾（2 人）已经全部上车。')
+})
+
 test('完成按钮只在出发后显示，末组下车后车主仍能结束行程', () => {
   const {journey} = rideViews(String, String, String)
   const ride = {...driver,phase:'arrived'}

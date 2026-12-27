@@ -508,10 +508,9 @@ function decide(id,decision){
 function step(action,peerId){
   const rideId=state.ride.id
   const peer=state.peers.find(p=>p.id===peerId)
-  const who=peer?esc(peer.name)+'（'+peer.seats+' 人）':state.ride.seats===1?'你':'你们一行 '+state.ride.seats+' 人'
   const [title,body]={
     arrive:['确认到达','确认已到达约定上车点？同行者会看到你的状态。'],
-    boarded:['确认上车','请确认'+who+'已经全部上车。'],
+    boarded:['确认上车',views.boardingPrompt(state.ride,peer)],
     depart:['确认出发','请核对本车乘客已全部上车。出发后停止接单，未处理的申请将失效。'],
     unpair:['解除同行','确认解除与'+esc(peer?.name||'对方')+'的同行关系？将释放座位、删除这组私聊，双方保留各自的行程。']
   }[action]

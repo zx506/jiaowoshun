@@ -139,6 +139,11 @@ export function rideViews(icon, esc, timeLabel) {
         `<li class="${i<=step?'reached':''}" ${i===step?'aria-current="step"':''}>${text}</li>`).join('')+'</ol>'
     return {phase,title,hint,next,timeline,departed}
   }
+  function boardingPrompt(ride,peer) {
+    const {seats} = peer ?? ride
+    const who = peer ? esc(peer.name)+'（'+seats+' 人）' : seats===1 ? '你' : '你们一行 '+seats+' 人'
+    return '请确认'+who+(seats===1 ? '已上车。' : '已经全部上车。')
+  }
   function peerActions(ride,peer,departed) {
     if (departed) return ''
     const driver=ride.role==='driver'
@@ -149,5 +154,5 @@ export function rideViews(icon, esc, timeLabel) {
       ${driver && ride.phase==='arrived' && phase!=='boarded' ? `<button class="solid" data-step="boarded" data-peer="${peer.id}">确认上车</button>`:''}
     </div>`
   }
-  return {routeRow,proposal,boardingAction,applications,journey,peerActions,historyRow,vehicleInfo}
+  return {routeRow,proposal,boardingAction,applications,journey,boardingPrompt,peerActions,historyRow,vehicleInfo}
 }
