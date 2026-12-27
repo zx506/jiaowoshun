@@ -66,8 +66,9 @@
             <button id="swap" title="交换起终点" aria-label="交换起终点"><svg><use href="icons.svg#arrow-up-down"/></svg></button>
           </div>
           <div class="choices">
-            <button id="time" aria-label="出发时间"><svg><use href="icons.svg#clock-3"/></svg><span>现在出发</span><svg class="arrow"><use href="icons.svg#chevron-down"/></svg></button>
-            <button id="seats" aria-label="乘车人数"><svg><use href="icons.svg#users-round"/></svg><span>1 人</span><svg class="arrow"><use href="icons.svg#chevron-down"/></svg></button>
+            <button id="time" aria-label="出发时间"><svg><use href="icons.svg#clock-3"/></svg><span class="choice-body"><small>出发时间</small><span class="choice-value">现在出发</span></span><svg class="arrow"><use href="icons.svg#chevron-down"/></svg></button>
+            <button id="seats" aria-label="乘车人数"><svg><use href="icons.svg#users-round"/></svg><span class="choice-body"><small>可载人数</small><span class="choice-value">1 人</span></span><svg class="arrow"><use href="icons.svg#chevron-down"/></svg></button>
+            <button id="fare" aria-label="A点油费 5 元" title="A点油费" hidden><svg><use href="icons.svg#japanese-yen"/></svg><span class="choice-body"><small>A点油费</small><span class="choice-value">5 元</span></span><svg class="arrow"><use href="icons.svg#chevron-down"/></svg></button>
           </div>
           <button id="note"><svg><use href="icons.svg#message-square-text"/></svg><span>添加备注（选填）</span><svg class="arrow"><use href="icons.svg#chevron-right"/></svg></button>
           <button class="primary" id="publish"><span>寻找顺风车</span><svg><use href="icons.svg#arrow-right"/></svg></button>

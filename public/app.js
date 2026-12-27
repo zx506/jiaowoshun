@@ -1,6 +1,6 @@
 import {places, setRoute, pick, closePick, toggleFull, displayPeople, locate, inArea, fit, icon, escapeText as esc} from './map.js'
 import {campusPlaces, searchPlaces, maxEndpointMeters} from './places.js'
-import {rideViews} from './ride-ui.js'
+import {rideViews, fareLabel, fareSummary} from './ride-ui.js'
 import {setupBoard} from './board.js'
 import {genderLabel, readDraft, writeDraft} from './profile.js'
 import {accountViews} from './account.js'
@@ -10,7 +10,7 @@ const dialog = document.querySelector('dialog')
 const sheet = $('sheet')
 const content = $('content')
 const minute=60000
-const draft={role:'passenger',from:places[2],to:places[1],seats:1,departAt:0,note:''}
+const draft={role:'passenger',from:places[2],to:places[1],seats:1,departAt:0,fare:5,note:''}
 let state={ride:null,peers:[],user:null,counts:{driver:0,passenger:0}}, busy=false, toastTimer, refreshTimer, locationTimer
 const sessions=window.BroadcastChannel&&new BroadcastChannel('jiaowoshun.session')
 if(sessions)sessions.onmessage=()=>refresh()
@@ -74,9 +74,13 @@ function renderDraft(){
     $(key).querySelector('span').textContent=draft[key].name
     $(key).setAttribute('aria-label',(key==='from'?'出发地':'目的地')+' '+draft[key].name)
   }
-  $('time').querySelector('span').textContent=timeLabel(draft.departAt)
+  $('time').querySelector('.choice-value').textContent=timeLabel(draft.departAt)
   $('seats').setAttribute('aria-label',isDriver()?'可载人数':'乘车人数')
-  $('seats').querySelector('span').textContent=(isDriver()?'可载 ':'')+draft.seats+' 人'
+  $('seats').querySelector('.choice-value').textContent=draft.seats+' 人'
+  const fareText=fareLabel(draft.fare)
+  $('fare').hidden=!isDriver()
+  $('fare').querySelector('.choice-value').textContent=fareText
+  $('fare').setAttribute('aria-label','A点油费 '+fareText)
   $('note').classList.toggle('filled',!!draft.note)
   $('note').querySelector('span').textContent=draft.note||'添加备注（选填）'
   $('publish').querySelector('span').textContent=target?(isDriver()?'发布并邀请乘客':'发布并申请同行'):(isDriver()?'发布车主行程':'寻找顺风车')
@@ -240,17 +244,58 @@ $('seats').onclick=()=>{
     dialog.close()
   }
 }
+$('fare').onclick=()=>{
+  const presets=[0,5,10]
+  const custom=!presets.includes(draft.fare)
+  modal('A点油费',`<p>请选择分摊油费，乘客匹配行程时将看到此车费。</p>
+    <div class="choice-row">
+      <button type="button" data-fare="0" aria-pressed="${draft.fare===0}">免费</button>
+      <button type="button" data-fare="5" aria-pressed="${draft.fare===5}">5 元</button>
+      <button type="button" data-fare="10" aria-pressed="${draft.fare===10}">10 元</button>
+      <button type="button" data-fare="custom" aria-pressed="${custom}">自定义</button>
+    </div>
+    <div id="custom-fare-box" ${custom?'':'hidden'}>
+      <label for="custom-fare">自定义金额（元）</label>
+      <input id="custom-fare" type="text" inputmode="decimal" autocomplete="off" maxlength="8" placeholder="请输入 0 至 200 之间的金额" value="${custom?draft.fare:''}">
+      <button class="primary">确定</button>
+    </div>`,()=>{
+      if($('custom-fare-box').hidden)return
+      const raw=$('custom-fare').value.trim().normalize('NFKC')
+      if(!raw)return error('请输入费用金额。')
+      if(!/^\d+(?:\.\d{1,2})?$/.test(raw))return error('费用请填写有效数字，最多两位小数。')
+      const amount=Number(raw)
+      if(!Number.isFinite(amount)||amount<0||amount>200)return error('费用请填写 0 至 200 元之间的数字。')
+      draft.fare=Math.round(amount*100)/100
+      renderDraft()
+      dialog.close()
+    })
+  for(const b of content.querySelectorAll('[data-fare]'))b.onclick=()=>{
+    const value=b.dataset.fare
+    if(value==='custom'){
+      for(const option of content.querySelectorAll('[data-fare]'))option.setAttribute('aria-pressed',option===b)
+      $('custom-fare-box').hidden=false
+      $('error').hidden=true
+      $('custom-fare').focus()
+      return
+    }
+    draft.fare=Number(value)
+    renderDraft()
+    dialog.close()
+  }
+  if(custom)$('custom-fare').focus()
+}
 $('note').onclick=()=>{
-  modal('行程备注',`<textarea id="message" rows="4" maxlength="120" aria-label="行程备注" placeholder="${isDriver()?'例如：白色轿车，在东门口等，费用5元/人。':'例如：带一件行李，在南门外等'}">${esc(draft.note)}</textarea>
+  modal('行程备注',`<textarea id="message" rows="4" maxlength="120" aria-label="行程备注" placeholder="${isDriver()?'例如：白色轿车，在东门口等。':'例如：带一件行李，在南门外等'}">${esc(draft.note)}</textarea>
     <p class="sub">双方确认同行后，对方可以看到这条备注。</p><button class="primary">保存</button>`,()=>{
     draft.note=$('message').value.trim()
     renderDraft()
     dialog.close()
   })
 }
-function summary(trip){
+function summary(trip, matchedFare){
+  const fare=fareLabel(trip.role==='driver'?trip.fare:matchedFare)
   return `<div class="mini-stops"><div><i></i>${esc(trip.from.name)}</div><div><i></i>${esc(trip.to.name)}</div></div>
-    <div class="inline">${icon('clock-3')}${timeLabel(trip.departAt)}<span>·</span>${icon('users-round')}${trip.role==='driver'?'可载 ':''}${trip.seats} 人</div>`
+    <div class="inline">${icon('clock-3')}${timeLabel(trip.departAt)}<span>·</span>${icon('users-round')}${trip.role==='driver'?'可载 ':''}${trip.seats} 人${fare?`<span>·</span>${icon('japanese-yen')}${fare}`:''}</div>`
 }
 const {login, center, requirePassword, contactFields, rememberContact, vehicleFields, vehicleInput}=accountViews({
   $, icon, esc, state:()=>state, modal, dialog, send, error, busy:()=>busy
@@ -286,7 +331,9 @@ function confirmTrip(){
       data.vehicle=vehicleInput()
       if($('save-vehicle')?.checked)data.saveVehicle=true
     }
-    await send('rides',{...draft,...data,targetId:target?.item.id,departAt:draft.departAt||Date.now()})
+    const payload={...draft,...data,targetId:target?.item.id,departAt:draft.departAt||Date.now()}
+    if(!needsVehicle)delete payload.fare
+    await send('rides',payload)
   })
   if($('edit-trip-vehicle'))$('edit-trip-vehicle').onclick=()=>{
     customVehicle=true
@@ -352,7 +399,7 @@ $('trips').onclick=function trips(){
 $('help').onclick=()=>modal('使用帮助',`
   <h3>如何登录？</h3><p>用 @sjtu.edu.cn 邮箱和交我顺密码登录。注册时先验证邮箱，再设置密码并填写昵称和联系方式。忘记密码可通过邮箱重置。</p>
   <h3>怎样修改资料？</h3><p>点右上角头像进入个人中心，可查看行程、管理常用车辆、设置或修改密码、退出登录。没有进行中的行程时可编辑资料，常用车辆可随时管理，保存后发车时自动带出，不会改动已发布的行程。性别默认不透露，填写后只在会合并确认上车后向对应的车主或乘客展示。</p>
-  <h3>如何顺路同行？</h3><p>选择乘客或车主，确认上车点、目的地、出发时间和人数。车主可先在个人中心保存车牌、颜色和型号，发车时自动带出，也可临时修改。双方确认后，乘客可在行程面板或「我的行程」查看车辆信息。</p>
+  <h3>如何顺路同行？</h3><p>选择乘客或车主，确认上车点、目的地、出发时间和人数。车主可设置「A点油费」（默认 5 元，可选免费、10 元或自定义），并可在个人中心保存车牌、颜色和型号，发车时自动带出，也可临时修改。乘客在发车大厅、顺路推荐、申请确认及同行面板中均可看到车费；双方确认后，乘客可在行程面板或「我的行程」查看车辆信息。</p>
   <h3>如何找到同行者？</h3><p>在「发车大厅」里乘客只能看到车主发车并可直接点「上车」。退出大厅回到约车界面后，乘客也可以选择「我是乘客」发布找车行程。同向、出发时间相差不超过 15 分钟、起终点各相距不超过 ${maxEndpointMeters} 米且空座充足时，双方会收到顺路推荐并可互相申请（10 分钟未处理或停止接单时失效）。</p>
   <h3>如何上车？</h3><p>车主计划出发前 10 分钟起，到达约定地点后点「我已到达上车点」。车主到达后，乘客或车主可逐组确认上车。所有人上车后由车主确认出发，不再接受新乘客。到站后乘客可分组完成，车主可结束整车行程。</p>
   <h3>怎样分享？</h3><p>车主在行程里点「分享微信群」，复制文案或链接。打开链接需登录校内邮箱，上车前可查看地点摘要、发车时间和余座，登录后可直接上车。</p>
@@ -434,7 +481,9 @@ function propose(item){
       if(point)draft[key]=point
       else exact=false
     }
+    const fareText=!driver?fareSummary(item.fare):''
     $('target-label').textContent=(driver?'邀请乘客':'申请同行')+' · '+item.from.name+' → '+item.to.name+
+      (fareText?'（'+fareText+'）':'')+
       (exact?'。请核对时间、地点和人数。':'。对方使用了自选点，请自行选择上下车地点。')
     $('target').hidden=false
     dialog.close()
@@ -563,24 +612,26 @@ function renderOngoing(){
     ${views.vehicleInfo(state)}
     <p class="journey-hint">${hint}</p>
     ${timeline}
-    ${summary(ride)}
+    ${summary(ride,!driver?peers[0]?.fare:undefined)}
     ${ride.note?'<p>我的备注 · '+esc(ride.note)+'</p>':''}
     ${next}
     ${peers.length?`<div class="row location-status">
       ${icon('locate-fixed')}<p id="location-status" role="status"></p>
       <button id="stop-location">停止共享</button>
     </div>`:''}
-    ${peers.map((peer,i)=>`<div class="person-info">
+    ${peers.map((peer,i)=>{
+      const peerFare=!driver?fareSummary(peer.fare):''
+      return `<div class="person-info">
       <div class="row"><strong id="name-${peer.id}">${esc(peer.name)}${genderLabel(peer.gender)?`<span class="peer-gender">${genderLabel(peer.gender)}</span>`:''}</strong>
         <button data-chat="${i}" aria-labelledby="chat-${peer.id} name-${peer.id}">${icon('message-square-text')}<span id="chat-${peer.id}">${unread.has(peer.id)?'新消息':'在线聊天'}</span></button>
       </div>
-      <p class="sub">${timeLabel(peer.departAt)} · ${driver?peer.seats+' 人':'车主'}<br>${esc(peer.from.name)} → ${esc(peer.to.name)}</p>
+      <p class="sub">${timeLabel(peer.departAt)} · ${driver?peer.seats+' 人':'车主'}${peerFare?` · <span class="fare-inline${peer.fare===0?' free':''}">${peerFare}</span>`:''}<br>${esc(peer.from.name)} → ${esc(peer.to.name)}</p>
       ${peer.note?'<p>'+esc(peer.note)+'</p>':''}
       <div class="row"><button data-copy="${i}" title="复制联系方式">${icon('copy')}${esc(peer.contact)}</button>
         <span class="sub" id="position-${peer.id}"></span>
       </div>
       ${views.peerActions(ride,peer,departed)}
-    </div>`).join('')}
+    </div>`}).join('')}
     ${share?`<div class="flow-tools">
       <button class="secondary" id="browse">${icon('route')}打开发车大厅</button>
       <button class="secondary" id="share">${icon('copy')}分享微信群</button></div>`:
@@ -697,12 +748,13 @@ function sync(next){
     $('book').hidden=!!next.ride
     $('ongoing').hidden=!next.ride
     if(next.ride){
-      const {role,from,to,seats}=next.ride
-      Object.assign(draft,{role,from,to,seats})
+      const {role,from,to,seats,fare}=next.ride
+      Object.assign(draft,{role,from,to,seats,...(role==='driver'&&fare!=null?{fare}:{})})
       writeDraft(next.user.email,null)
     }else{
       draft.note=''
       draft.departAt=0
+      draft.fare=5
       $('ongoing').replaceChildren()
       if(!busy)toast('上次行程已结束或过期')
     }
