@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow, noarchive">
+  <meta name="theme-color" content="#f4f6fa">
+  <title>交我顺 · 运营监测后台</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="monitor.css">
+  <script type="module" src="monitor.js"></script>
+</head>
+<body>
+  <main id="login-view" class="login-shell">
+    <form id="login-form" class="login-card">
+      <div class="login-brand">
+        <img src="icon.svg" alt="" width="44" height="44">
+        <div>
+          <h1>交我顺 · 监测后台</h1>
+          <p>独立部署 · 仅展示聚合统计与运行状态</p>
+        </div>
+      </div>
+      <div id="unconfigured-tip" class="banner warn" hidden>
+        尚未在服务器环境变量中配置管理员凭据（<code>MONITOR_USERNAME</code> 与 <code>MONITOR_PASSWORD_HASH</code>）。
+      </div>
+      <label for="admin-username">管理员账号</label>
+      <input id="admin-username" class="field-input" type="text" required autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="请输入管理员账号">
+      <label for="admin-password">管理员密码</label>
+      <div class="pwd-wrap">
+        <input id="admin-password" type="password" required autocomplete="current-password" placeholder="请输入监测后台密码">
+        <button type="button" id="toggle-pwd" aria-label="显示密码">显示</button>
+      </div>
+      <p id="login-error" class="error-text" role="alert" hidden></p>
+      <button type="submit" id="login-submit" class="btn primary">登录监测后台</button>
+      <p class="login-foot">与主站 jiaowoshun.cn 进程及域名完全隔离，只读访问数据库。</p>
+    </form>
+  </main>
+
+  <div id="app-view" hidden>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand-group">
+          <img src="icon.svg" alt="" width="34" height="34">
+          <div>
+            <div class="brand-title">交我顺监测后台</div>
+            <div id="meta-line" class="meta-line">正在加载…</div>
+          </div>
+          <span id="health-pill" class="pill neutral">探测中</span>
+        </div>
+        <div class="toolbar">
+          <div class="segmented" role="group" aria-label="统计周期">
+            <button type="button" data-days="1">今日</button>
+            <button type="button" data-days="7">7天</button>
+            <button type="button" data-days="14" aria-pressed="true">14天</button>
+            <button type="button" data-days="30">30天</button>
+          </div>
+          <div class="toolbar-actions">
+            <button type="button" id="auto-btn" class="btn ghost" aria-pressed="true" title="每 30 秒自动刷新">自动刷新: 开</button>
+            <button type="button" id="refresh-btn" class="btn ghost">刷新</button>
+            <button type="button" id="logout-btn" class="btn ghost danger">退出</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <div id="global-alert" class="banner warn" hidden></div>
+
+      <section aria-label="核心概览">
+        <div id="kpi-grid" class="kpi-grid"></div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>流量与用户增长</h2>
+          <span id="traffic-range" class="section-sub"></span>
+        </div>
+        <div class="grid two">
+          <article class="card">
+            <div class="card-head">
+              <h3>每日访问趋势</h3>
+              <div class="legend">
+                <span><i class="dot blue"></i>PV 页面访问</span>
+                <span><i class="dot green"></i>UV 独立访客</span>
+              </div>
+            </div>
+            <div id="chart-traffic" class="chart-box"></div>
+          </article>
+          <article class="card">
+            <div class="card-head">
+              <h3>新增注册与活跃账号</h3>
+              <div class="legend">
+                <span><i class="dot purple"></i>日活 DAU</span>
+                <span><i class="dot orange"></i>新增注册</span>
+              </div>
+            </div>
+            <div id="chart-users" class="chart-box"></div>
+          </article>
+        </div>
+        <article class="card mt">
+          <div class="card-head">
+            <h3>用户结构与登录状态</h3>
+            <span class="muted">仅聚合计数，不含个人隐私</span>
+          </div>
+          <div id="user-profile" class="profile-grid"></div>
+        </article>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>拼车运营数据</h2>
+          <span id="ops-range" class="section-sub"></span>
+        </div>
+        <article class="card">
+          <div class="card-head">
+            <h3>周期运营指标与履约情况</h3>
+          </div>
+          <div id="ops-metrics" class="mini-grid"></div>
+        </article>
+        <div class="grid two mt">
+          <article class="card">
+            <div class="card-head">
+              <h3>每日发车与完成趋势</h3>
+              <div class="legend">
+                <span><i class="dot blue"></i>车主发车</span>
+                <span><i class="dot orange"></i>乘客需求/直上</span>
+                <span><i class="dot green"></i>完成人次</span>
+              </div>
+            </div>
+            <div id="chart-ops" class="chart-box"></div>
+          </article>
+          <article class="card">
+            <div class="card-head">
+              <h3>24 小时出行高峰分布</h3>
+              <span class="muted">北京时间 · 历史累计完成人次</span>
+            </div>
+            <div id="chart-hourly" class="chart-box"></div>
+          </article>
+        </div>
+        <div class="grid two mt">
+          <article class="card">
+            <div class="card-head">
+              <h3>实时行程态势</h3>
+              <span class="muted">脱敏摘要</span>
+            </div>
+            <div id="live-summary" class="chip-row"></div>
+            <div id="live-table-wrap" class="table-wrap"></div>
+          </article>
+          <article class="card">
+            <div class="card-head">
+              <h3>热门路线 Top 10</h3>
+              <span class="muted">已按公共地标脱敏</span>
+            </div>
+            <div id="popular-routes" class="rank-list"></div>
+            <div class="grid two mt-sm">
+              <div>
+                <h4 class="sub-title">热门出发地</h4>
+                <div id="popular-origins" class="rank-list compact"></div>
+              </div>
+              <div>
+                <h4 class="sub-title">热门目的地</h4>
+                <div id="popular-dests" class="rank-list compact"></div>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>服务健康与服务器状态</h2>
+          <span class="section-sub">主站无痕探针 · 系统资源 · SQLite</span>
+        </div>
+        <div class="grid two">
+          <article class="card">
+            <div class="card-head">
+              <h3>主站实时健康探测</h3>
+              <button type="button" id="probe-btn" class="btn small ghost">立即探测</button>
+            </div>
+            <div id="health-detail"></div>
+            <div id="chart-probe" class="chart-box small"></div>
+          </article>
+          <article class="card">
+            <div class="card-head">
+              <h3>认证、邮件与异常监控</h3>
+              <span id="auth-range" class="muted"></span>
+            </div>
+            <div id="auth-health" class="mini-grid compact"></div>
+          </article>
+        </div>
+        <article class="card mt">
+          <div class="card-head">
+            <h3>服务器资源与数据库状态</h3>
+            <span id="host-meta" class="muted"></span>
+          </div>
+          <div id="system-detail"></div>
+        </article>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" role="status"></div>
+</body>
+</html>

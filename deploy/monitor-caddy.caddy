@@ -1,0 +1,9 @@
+# 独立子域名 Caddy 配置模板（与 jiaowoshun.cn 完全隔离，Caddy 会自动签发 HTTPS 证书）
+
+monitor.jiaowoshun.cn {
+    reverse_proxy 127.0.0.1:3001 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto https
+    }
+}

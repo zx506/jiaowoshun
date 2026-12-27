@@ -1,0 +1,26 @@
+[Unit]
+Description=Jiaowoshun Isolated Monitor Dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 请将 User/Group 设置为与 jiaowoshun.service 一致，以便只读访问 /var/lib/jiaowoshun/rides.sqlite
+# User=jiaowoshun
+# Group=jiaowoshun
+WorkingDirectory=/opt/jiaowoshun-monitor
+EnvironmentFile=/etc/jiaowoshun-monitor.env
+ExecStart=/usr/bin/node /opt/jiaowoshun-monitor/server.mjs
+Restart=on-failure
+RestartSec=3
+
+# 系统层强制只读隔离：监测进程无法写入主站数据库或主站代码目录
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadOnlyPaths=/var/lib/jiaowoshun /opt/jiaowoshun-monitor
+
+[Install]
+WantedBy=multi-user.target

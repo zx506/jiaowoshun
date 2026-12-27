@@ -5,6 +5,7 @@
   "engines": { "node": ">=24.2" },
   "scripts": {
     "start": "node server.mjs",
+    "monitor": "node monitor/server.mjs",
     "test": "node --test"
   }
 }

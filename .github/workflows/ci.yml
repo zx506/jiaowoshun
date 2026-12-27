@@ -19,6 +19,6 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 24
-      - run: node --check public/app.js && node --check public/map.js
+      - run: node --check public/app.js && node --check public/map.js && node --check monitor/server.mjs && node --check monitor/metrics.mjs && node --check monitor/public/monitor.js
       - run: npm test
       - run: python3 -B -m unittest deploy.test_update

@@ -18,6 +18,7 @@ const requestTTL = 10 * minute
 const sessionSeconds = 30 * 86400
 
 db.exec(`
+  PRAGMA busy_timeout = 3000;
   PRAGMA foreign_keys = ON;
   PRAGMA secure_delete = ON;
   CREATE TABLE IF NOT EXISTS accounts (
@@ -27,7 +28,8 @@ db.exec(`
     contact TEXT NOT NULL,
     gender TEXT CHECK (gender IN ('male','female')),
     passwordHash TEXT,
-    vehicle TEXT
+    vehicle TEXT,
+    createdAt INTEGER
   );
   CREATE TABLE IF NOT EXISTS sessions (
     digest TEXT PRIMARY KEY,
@@ -107,6 +109,31 @@ db.exec(`
     SELECT count(DISTINCT driverRide) AS trips, coalesce(sum(seats), 0) AS people,
       count(t.passengerRide) AS colas
     FROM ride_history h LEFT JOIN ride_thanks t USING (passengerRide);
+  -- 仅记录按北京时间聚合的匿名运营统计，不存 IP、账号或自选精确坐标。
+  CREATE TABLE IF NOT EXISTS daily_metrics (
+    day TEXT NOT NULL,
+    metric TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, metric)
+  );
+  CREATE TABLE IF NOT EXISTS daily_routes (
+    day TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('driver', 'passenger')),
+    fromName TEXT NOT NULL,
+    toName TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, role, fromName, toName)
+  );
+  CREATE TABLE IF NOT EXISTS daily_salts (
+    day TEXT PRIMARY KEY,
+    salt TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS daily_dedupe (
+    day TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('uv', 'dau')),
+    token TEXT NOT NULL,
+    PRIMARY KEY (day, kind, token)
+  );
 `)
 
 // 旧账号原地升级，保留行程、历史和会话所依赖的 id 与邮箱。NULL 表示未设置。
@@ -114,6 +141,65 @@ const accountColumns = db.prepare('PRAGMA table_info(accounts)').all().map(c => 
 if (!accountColumns.includes('gender')) db.exec("ALTER TABLE accounts ADD COLUMN gender TEXT CHECK (gender IN ('male','female'))")
 if (!accountColumns.includes('passwordHash')) db.exec('ALTER TABLE accounts ADD COLUMN passwordHash TEXT')
 if (!accountColumns.includes('vehicle')) db.exec('ALTER TABLE accounts ADD COLUMN vehicle TEXT')
+if (!accountColumns.includes('createdAt')) db.exec('ALTER TABLE accounts ADD COLUMN createdAt INTEGER')
+
+const addMetric = db.prepare(`INSERT INTO daily_metrics(day, metric, count) VALUES (?, ?, ?)
+  ON CONFLICT(day, metric) DO UPDATE SET count = count + excluded.count`)
+const addRouteMetric = db.prepare(`INSERT INTO daily_routes(day, role, fromName, toName, count) VALUES (?, ?, ?, ?, 1)
+  ON CONFLICT(day, role, fromName, toName) DO UPDATE SET count = count + 1`)
+const readDailySalt = db.prepare('SELECT salt FROM daily_salts WHERE day = ?')
+const writeDailySalt = db.prepare('INSERT OR IGNORE INTO daily_salts(day, salt) VALUES (?, ?)')
+const markDailyUnique = db.prepare('INSERT OR IGNORE INTO daily_dedupe(day, kind, token) VALUES (?, ?, ?)')
+const pruneDailyDedupe = db.prepare('DELETE FROM daily_dedupe WHERE day < ?')
+const pruneDailySalts = db.prepare('DELETE FROM daily_salts WHERE day < ?')
+const seenUnique = new Map()
+
+function beijingDay(now) {
+  return new Date(now + 8 * 3600000).toISOString().slice(0, 10)
+}
+
+function bumpMetric(now, metric, delta = 1) {
+  if (delta > 0) addMetric.run(beijingDay(now), metric, delta)
+}
+
+function recordRoute(now, role, from, to) {
+  addRouteMetric.run(beijingDay(now), role, publicStop(from).name, publicStop(to).name)
+}
+
+function recordUnique(now, kind, rawKey) {
+  const day = beijingDay(now)
+  let bucket = seenUnique.get(day)
+  if (!bucket) {
+    if (seenUnique.size >= 3) {
+      const cutoff = beijingDay(now - 2 * 86400000)
+      for (const old of seenUnique.keys()) if (old < cutoff) seenUnique.delete(old)
+    }
+    bucket = new Set()
+    seenUnique.set(day, bucket)
+  }
+  const cacheKey = kind + ':' + rawKey
+  if (bucket.has(cacheKey)) return
+  let row = readDailySalt.get(day)
+  if (!row) {
+    writeDailySalt.run(day, randomBytes(16).toString('hex'))
+    row = readDailySalt.get(day)
+  }
+  const token = hash('sha256', row.salt + '|' + cacheKey).slice(0, 24)
+  if (markDailyUnique.run(day, kind, token).changes === 1) {
+    addMetric.run(day, kind, 1)
+  }
+  bucket.add(cacheKey)
+}
+
+function recordPageView(now, req) {
+  try {
+    bumpMetric(now, 'pv')
+    const ua = String(req.headers['user-agent'] || '').slice(0, 120)
+    recordUnique(now, 'uv', `${clientIp(req)}|${ua}`)
+  } catch {
+    // 统计写入失败不影响正常打开首页。
+  }
+}
 
 function fail(message, status = 400) {
   throw Object.assign(new Error(message), { status })
@@ -151,7 +237,10 @@ function takeLimit(key, max, now, minutes = 60) {
     limit = { count: 0, until: now + minutes * minute }
     limits.set(key, limit)
   }
-  if (limit.count >= max) fail(key.startsWith('mail:') ? '验证码发送过于频繁，请稍后再试' : '尝试次数过多，请 15 分钟后再试或找回密码', 429)
+  if (limit.count >= max) {
+    if (key.startsWith('mail:')) bumpMetric(now, 'mail_limited')
+    fail(key.startsWith('mail:') ? '验证码发送过于频繁，请稍后再试' : '尝试次数过多，请 15 分钟后再试或找回密码', 429)
+  }
   limit.count++
   return limit
 }
@@ -160,7 +249,10 @@ async function sendCode(email, purpose, req) {
   const { RESEND_API_KEY, MAIL_FROM } = process.env
   if (!RESEND_API_KEY || !MAIL_FROM) fail('尚未配置验证码邮件服务，请联系管理员', 503)
   const now = Date.now()
-  if (codes.get(email)?.sentAt > now - minute) fail('请在 60 秒后重新获取验证码', 429)
+  if (codes.get(email)?.sentAt > now - minute) {
+    bumpMetric(now, 'mail_limited')
+    fail('请在 60 秒后重新获取验证码', 429)
+  }
   takeLimit('mail:' + clientIp(req), 30, now)
   takeLimit('mail:' + email, 5, now)
   const code = String(randomInt(1_000_000)).padStart(6, '0')
@@ -178,8 +270,10 @@ async function sendCode(email, purpose, req) {
     })
     if (!response.ok || !(await response.json()).id) throw new Error()
     challenge.code = Buffer.from(code)
+    bumpMetric(now, 'mail_sent')
   } catch {
     if (codes.get(email) === challenge) codes.delete(email)
+    bumpMetric(now, 'mail_fail')
     fail('验证码邮件发送失败，请稍后重试', 502)
   }
 }
@@ -299,11 +393,12 @@ const cleanupQueries = rideTables.map(table => ({
 }))
 const expireSessions = db.prepare('DELETE FROM sessions WHERE expiresAt <= ?')
 const expireRequests = db.prepare('DELETE FROM ride_requests WHERE declined = 0 AND expiresAt <= ?')
-const expireTrips = db.prepare(`DELETE FROM flow_rides WHERE
-  driverId IN (SELECT id FROM flow_rides WHERE trip->>'departAt' <= $ended)
+const expiredFilter = `driverId IN (SELECT id FROM flow_rides WHERE trip->>'departAt' <= $ended)
   OR (driverId IS NULL AND (trip->>'departAt' <= $ended OR
     (trip->>'departAt' <= $closed AND phase <> 'departed'
-      AND NOT EXISTS (SELECT 1 FROM flow_rides p WHERE p.driverId = flow_rides.id))))`)
+      AND NOT EXISTS (SELECT 1 FROM flow_rides p WHERE p.driverId = flow_rides.id))))`
+const expiringTrips = db.prepare(`SELECT trip->>'role' AS role, count(*) AS count FROM flow_rides WHERE ${expiredFilter} GROUP BY role`)
+const expireTrips = db.prepare(`DELETE FROM flow_rides WHERE ${expiredFilter}`)
 const resetEmptyCar = db.prepare(`UPDATE flow_rides SET phase = 'open'
   WHERE phase = 'arrived' AND driverId IS NULL
   AND NOT EXISTS (SELECT 1 FROM flow_rides p WHERE p.driverId = flow_rides.id)`)
@@ -315,9 +410,16 @@ function cleanup(now) {
   expireSessions.run(now)
   expireRequests.run(now)
   // 已同行的乘客跟随车主的时钟；已出发的车即使最后一组提前完成也不得补位。
-  expireTrips.run({ended: now - 120 * minute, closed: now - windowMs})
+  const expiryArgs = { ended: now - 120 * minute, closed: now - windowMs }
+  for (const row of expiringTrips.all(expiryArgs)) {
+    bumpMetric(now, row.role === 'driver' ? 'ride_expire_driver' : 'ride_expire_passenger', row.count)
+  }
+  expireTrips.run(expiryArgs)
   resetEmptyCar.run()
   forgetLocations.run(now - 5 * minute)
+  const dedupeCutoff = beijingDay(now - 2 * 86400000)
+  pruneDailyDedupe.run(dedupeCutoff)
+  pruneDailySalts.run(dedupeCutoff)
   for (const { expire, forget } of cleanupQueries) {
     expire.run(now - 120 * minute, now - windowMs)
     forget.run(now - 5 * minute)
@@ -485,6 +587,7 @@ function propose({ mine, byId, requests }, peerId, now) {
   const until = Math.min(now + requestTTL, Math.min(mine.trip.departAt, peer.trip.departAt) + windowMs)
   db.prepare('INSERT INTO ride_requests(driver,passenger,sender,expiresAt) VALUES (?,?,?,?)')
     .run(driver.id, passenger.id, mine.id, until)
+  bumpMetric(now, 'match_request')
 }
 
 function respond({ mine, byId, requests }, { requestId, decision }, now) {
@@ -502,6 +605,7 @@ function respond({ mine, byId, requests }, { requestId, decision }, now) {
   db.prepare(`DELETE FROM ride_requests WHERE (passenger = ? AND declined = 0) OR (driver = ? AND declined = 0
     AND passenger IN (SELECT id FROM flow_rides WHERE trip->>'seats' > ?))`)
     .run(group.id, car.id, car.remaining - group.trip.seats)
+  bumpMetric(now, 'match_accept')
 }
 
 function progress(path, data, { mine, peers, driver }, now) {
@@ -511,6 +615,8 @@ function progress(path, data, { mine, peers, driver }, now) {
     if (!departed) fail('出发后才能完成行程', 409)
     for (const group of driving ? peers : [mine]) {
       recordGroup.run(group.id, driver.id, driver.owner, group.owner, group.trip.seats, now)
+      bumpMetric(now, 'ride_complete_group')
+      bumpMetric(now, 'ride_complete_seats', group.trip.seats)
     }
     // 车主完成时触发器清除仍在车上的乘客；已完成的组不会再次计数。
     removeRide.run(mine.id)
@@ -518,6 +624,7 @@ function progress(path, data, { mine, peers, driver }, now) {
   }
   if (departed) fail('行程已经出发', 409)
   if (path === '/api/cancel') {
+    bumpMetric(now, mine.trip.role === 'driver' ? 'ride_cancel_driver' : 'ride_cancel_passenger')
     removeRide.run(mine.id)
     return
   }
@@ -530,6 +637,7 @@ function progress(path, data, { mine, peers, driver }, now) {
     db.prepare('DELETE FROM flow_messages WHERE senderId = ? OR recipientId = ?').run(group.id, group.id)
     db.prepare('INSERT INTO ride_requests(driver,passenger,sender,expiresAt,declined) VALUES (?,?,?,?,1)')
       .run(driver.id, group.id, mine.id, now)
+    bumpMetric(now, 'ride_unpair')
     return
   }
   if (now < driver.trip.departAt - meetingWindow) fail('出发前 10 分钟起可以报到', 409)
@@ -542,6 +650,7 @@ function progress(path, data, { mine, peers, driver }, now) {
   if (path === '/api/depart' && driving && driver.phase === 'arrived') {
     if (peers.some(p => p.phase !== 'boarded')) fail('请先确认所有乘客已上车，或解除未到场的同行', 409)
     db.prepare('DELETE FROM ride_requests WHERE driver = ?').run(mine.id)
+    bumpMetric(now, 'ride_depart')
     return setPhase.run('departed', mine.id)
   }
   fail('行程状态已变化，请刷新', 409)
@@ -565,6 +674,8 @@ function action(path, data, owner, now, user, digest) {
     const { lastInsertRowid } = db.prepare('INSERT INTO flow_rides(owner, trip, shareKey) VALUES (?, ?, ?)')
       .run(owner, JSON.stringify(trip), randomBytes(16).toString('hex'))
     db.prepare('INSERT INTO flow_sources(rideId, sessionDigest) VALUES (?, ?)').run(lastInsertRowid, digest)
+    bumpMetric(now, trip.role === 'driver' ? 'ride_driver' : 'ride_passenger')
+    recordRoute(now, trip.role, trip.from, trip.to)
     if (data.targetId != null) propose(rides(owner), data.targetId, now)
     return
   }
@@ -589,6 +700,8 @@ function action(path, data, owner, now, user, digest) {
     const { lastInsertRowid } = db.prepare('INSERT INTO flow_rides(owner, trip, driverId, shareKey) VALUES (?, ?, ?, ?)')
       .run(owner, JSON.stringify(trip), car.id, randomBytes(16).toString('hex'))
     db.prepare('INSERT INTO flow_sources(rideId, sessionDigest) VALUES (?, ?)').run(lastInsertRowid, digest)
+    bumpMetric(now, 'join_board')
+    recordRoute(now, 'passenger', trip.from, trip.to)
     return
   }
   if (!mine) fail('当前没有进行中的行程', 409)
@@ -743,6 +856,7 @@ async function checkPassword(email, password, stored, req) {
     throw error
   }
   if (!parts || !timingSafeEqual(actual, Buffer.from(parts[2], 'hex'))) {
+    bumpMetric(Date.now(), 'login_fail')
     fail('邮箱或密码不正确', 401)
   }
   ipLimit.count--
@@ -799,10 +913,13 @@ async function authenticate(path, input, req, sessionEmail, digest, setSession) 
       fail('账号状态已变化，请重新登录', 409)
     }
     if (registration) {
-      db.prepare('INSERT INTO accounts(email, name, contact, gender, passwordHash) VALUES (?, ?, ?, ?, ?)')
-        .run(email, registration.name, registration.contact, registration.gender, passwordHash)
+      db.prepare('INSERT INTO accounts(email, name, contact, gender, passwordHash, createdAt) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(email, registration.name, registration.contact, registration.gender, passwordHash, now)
+      bumpMetric(now, 'register')
     } else if (!login) {
       db.prepare('UPDATE accounts SET passwordHash = ? WHERE email = ?').run(passwordHash, email)
+    } else {
+      bumpMetric(now, 'login_ok')
     }
     if (!reset) {
       insertSession.run(nextDigest, email, now + sessionSeconds * 1000)
@@ -822,6 +939,7 @@ async function authenticate(path, input, req, sessionEmail, digest, setSession) 
     limits.delete('password:' + email)
   }
   if (reset) return {}
+  recordUnique(now, 'dau', email)
   setSession(token)
   return transact('/api/state', {}, email, nextDigest, now)
 }
@@ -860,7 +978,11 @@ async function api(req, res, path) {
       path = '/api/state'
     }
   }
-  res.end(JSON.stringify(transact(path, input, email, digest, now)))
+  const output = transact(path, input, email, digest, now)
+  if (email) {
+    try { recordUnique(now, 'dau', email) } catch {}
+  }
+  res.end(JSON.stringify(output))
 }
 
 const types = {
@@ -886,12 +1008,16 @@ export const server = createServer(async (req, res) => {
     const type = file?.startsWith(root + sep) && types[extname(file)]
     if (!type) fail('页面不存在', 404)
     const content = await readFile(file)
+    if (req.method === 'GET' && (path === '/' || path === '/index.html')) recordPageView(Date.now(), req)
     res.setHeader('Content-Type', type)
     res.setHeader('Cache-Control', 'no-cache')
     res.end(content)
   } catch (error) {
     const status = error.status || 500
-    if (status === 500) console.error(error)
+    if (status === 500) {
+      console.error(error)
+      try { bumpMetric(Date.now(), 'api_5xx') } catch {}
+    }
     res.writeHead(status).end(JSON.stringify({ error: status === 500 ? '服务暂时不可用' : error.message }))
   }
 })
