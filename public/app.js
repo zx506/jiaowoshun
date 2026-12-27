@@ -241,7 +241,7 @@ $('seats').onclick=()=>{
   }
 }
 $('note').onclick=()=>{
-  modal('行程备注',`<textarea id="message" rows="4" maxlength="120" aria-label="行程备注" placeholder="${isDriver()?'例如：白色轿车，在南门外等':'例如：带一件行李，在南门外等'}">${esc(draft.note)}</textarea>
+  modal('行程备注',`<textarea id="message" rows="4" maxlength="120" aria-label="行程备注" placeholder="${isDriver()?'例如：白色轿车，在东门口等，费用5元/人。':'例如：带一件行李，在南门外等'}">${esc(draft.note)}</textarea>
     <p class="sub">双方确认同行后，对方可以看到这条备注。</p><button class="primary">保存</button>`,()=>{
     draft.note=$('message').value.trim()
     renderDraft()
