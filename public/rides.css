@@ -21,7 +21,12 @@ dialog:has(.board-view){width:min(510px,calc(100vw - 32px))}
 .ride-row:first-child{border-top:none}
 .schedule,.ride-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .schedule strong{font-size:17px;letter-spacing:.2px;font-variant-numeric:tabular-nums}
-.schedule span{font-size:13px;font-weight:600;padding:5px 9px;border-radius:8px;margin-left:auto}
+.schedule-tags{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto}
+.schedule span{font-size:13px;font-weight:600;padding:5px 9px;border-radius:8px}
+.fare-tag{color:#a85200;background:#fff4e5;font-variant-numeric:tabular-nums}
+.fare-tag.free{color:#067154;background:#e8faf2;box-shadow:inset 0 0 0 1px #bcead7}
+.fare-inline{color:#a85200;font-weight:600;font-variant-numeric:tabular-nums}
+.fare-inline.free{color:#067154}
 .offering{color:#067154;background:#e1f8ef}
 .seeking{color:#1c59cf;background:#ebf2ff}
 .pair{margin:13px 0;position:relative;font-size:15px;font-weight:550}

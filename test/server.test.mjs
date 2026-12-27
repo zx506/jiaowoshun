@@ -1134,3 +1134,49 @@ test('历史按时间倒序，身份切换和同一时刻的多条记录分页�
   for(let i=0;i<11;i++)assert.deepEqual(all[10-i], {role:i%2?'passenger':'driver',seats:i%4+1,completedAt:start+Math.floor(i/2)})
   for(const offset of [-1,0.1,'1',null])await me('history',{offset},400)
 })
+
+test('车主行程支持默认 5 元、免费、10 元与自定义车费，乘客在匹配全流程可见且不入历史', async () => {
+  const [driver, rider, boardRider] = await Promise.all([login(), login(), login()])
+  for (const bad of [-1, 200.01, 1.234, '5', null, {}]) {
+    await driver('rides', trip('driver', { fare: bad }), 400)
+  }
+  const defaultCar = await driver('rides', trip('driver'))
+  assert.equal(defaultCar.ride.fare, 5)
+  assert.equal(defaultCar.share.fare, 5)
+  assert.equal((await boardRider('board')).items[0].fare, 5)
+  await driver('cancel')
+
+  for (const fare of [0, 10, 8.5, 200]) {
+    const car = await driver('rides', trip('driver', { fare }))
+    assert.equal(car.ride.fare, fare)
+    assert.equal(car.share.fare, fare)
+    await driver('cancel')
+  }
+
+  const customCar = await driver('rides', trip('driver', { seats: 2, fare: 12.5 }))
+  assert.equal((await boardRider('board')).items[0].fare, 12.5)
+  assert.equal((await boardRider('board', { key: customCar.share.key })).items[0].fare, 12.5)
+
+  const posted = await rider('rides', trip('passenger', { fare: 99 }))
+  assert.ok(!('fare' in posted.ride))
+  assert.equal(posted.suggestions[0].id, customCar.ride.id)
+  assert.equal(posted.suggestions[0].fare, 12.5)
+  assert.ok(!('fare' in (await driver()).suggestions[0]))
+
+  const pending = await rider('request', { peerId: customCar.ride.id })
+  assert.equal(pending.requests[0].peer.fare, 12.5)
+  const incoming = (await driver()).requests
+  assert.ok(!('fare' in incoming[0].peer))
+
+  await driver('respond', { requestId: incoming[0].id, decision: 'accept' })
+  assert.equal((await rider()).peers[0].fare, 12.5)
+
+  const joined = await boardRider('join', joinData(customCar.ride.id))
+  assert.equal(joined.peers[0].fare, 12.5)
+
+  await leave(driver)
+  await rider('complete')
+  await driver('complete')
+  assert.ok(!('fare' in (await rider('history')).items[0]))
+  assert.ok(!('fare' in (await driver('history')).items[0]))
+})
