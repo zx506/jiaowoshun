@@ -1,4 +1,10 @@
 import {matchesPlace, maxEndpointMeters, nearEndpointMeters} from './places.js'
+import {genderLabel} from './profile.js'
+
+export function preferenceLabel(role, value) {
+  const gender = genderLabel(value)
+  return gender ? '仅限' + gender + (role === 'driver' ? '乘客' : '车主') : '不限'
+}
 
 function beijingTime(ms) {
   return new Date(ms + 8 * 3600000).toISOString().slice(0,16).replace('T',' ')
@@ -34,6 +40,7 @@ export function boardResults(items, filters, now) {
   const {time, start, end} = filters
   const day = ms => Math.floor((ms + 8 * 3600000) / 86400000)
   const result = items.filter(item => {
+    if (filters.preference && item.listedGender !== filters.preference) return false
     if (time === 'hour' && item.departAt > now + 3600000) return false
     if (time === 'today' && day(item.departAt) !== day(now)) return false
     if (time === 'tomorrow' && day(item.departAt) !== day(now) + 1) return false
@@ -67,6 +74,8 @@ export function rideViews(icon, esc, timeLabel) {
   }
   function routeRow(item, actions) {
     const driver = item.role === 'driver'
+    const gender = genderLabel(item.listedGender)
+    const who = driver ? '车主' : item.seats > 1 ? '乘客代表' : '乘客'
     const fare = driver ? fareSummary(item.fare) : ''
     const near = item.near == null ? '' : item.near ? `两端均在 ${nearEndpointMeters} 米内` : `至少一端相差 ${nearEndpointMeters}–${maxEndpointMeters} 米`
     return `<article class="ride-row">
@@ -77,6 +86,8 @@ export function rideViews(icon, esc, timeLabel) {
         </div>
       </div>
       <div class="pair"><div>${esc(item.from.name)}</div><div>${esc(item.to.name)}</div></div>
+      <div class="match-tags"><span>${who} · ${gender||'性别未公开'}</span>
+        ${item.preference?'<strong>'+preferenceLabel(item.role,item.preference)+'</strong>':''}</div>
       ${near?'<p class="proximity">'+near+'</p>':''}
       <div class="ride-actions">${actions}</div>
     </article>`
@@ -144,6 +155,11 @@ export function rideViews(icon, esc, timeLabel) {
         `<li class="${i<=step?'reached':''}" ${i===step?'aria-current="step"':''}>${text}</li>`).join('')+'</ol>'
     return {phase,title,hint,next,timeline,departed}
   }
+  function boardingPrompt(ride,peer) {
+    const {seats} = peer ?? ride
+    const who = peer ? esc(peer.name)+'（'+seats+' 人）' : seats===1 ? '你' : '你们一行 '+seats+' 人'
+    return '请确认'+who+(seats===1 ? '已上车。' : '已经全部上车。')
+  }
   function peerActions(ride,peer,departed) {
     if (departed) return ''
     const driver=ride.role==='driver'
@@ -154,5 +170,5 @@ export function rideViews(icon, esc, timeLabel) {
       ${driver && ride.phase==='arrived' && phase!=='boarded' ? `<button class="solid" data-step="boarded" data-peer="${peer.id}">确认上车</button>`:''}
     </div>`
   }
-  return {routeRow,proposal,boardingAction,applications,journey,peerActions,historyRow,vehicleInfo}
+  return {routeRow,proposal,boardingAction,applications,journey,boardingPrompt,peerActions,historyRow,vehicleInfo}
 }

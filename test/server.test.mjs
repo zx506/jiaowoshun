@@ -120,7 +120,7 @@ test('旧账号用原邮箱补设密码，保留编号、资料、历史行程�
   const db = new DatabaseSync(process.env.DB_PATH)
   const d = device(undefined, 'jws_session=' + oldToken, legacyEmail)
   try {
-    const account = { email: legacyEmail, name: '老同学', contact: 'legacy_1', gender: null, vehicle: null }
+    const account = { email: legacyEmail, name: '老同学', contact: 'legacy_1', gender: null, showGenderEarly: false, vehicle: null }
     assert.deepEqual((await d()).user, { ...account, needsPassword: true })
     for (const role of ['driver', 'passenger']) await d('rides', trip(role), 403)
     await d('join', joinData(1), 403)
@@ -189,7 +189,7 @@ test('注册验证只签发限时凭据，设密码和资料后才可登录，�
   }
   await d('auth/reset', input, 400)
   const state = await d('auth/setup', input)
-  assert.deepEqual(state.user, {email, name:initial.name, contact:initial.contact, gender:'female', vehicle:null, needsPassword:false})
+  assert.deepEqual(state.user, {email, name:initial.name, contact:initial.contact, gender:'female', showGenderEarly:false, vehicle:null, needsPassword:false})
   assert.doesNotMatch(JSON.stringify(state), /passwordHash|campus rider example|scrypt|ticket/)
   await device()('auth/setup', input, 400)
   await d('profile', {...initial, gender:'invalid'}, 400)
@@ -305,7 +305,7 @@ test('改密需要当前密码并撤销其他会话，找回密码区分验证�
   await reset('cancel')
 })
 
-test('性别仅在该组确认实际上车后双向可见，不进入大厅、分享、行程存档或其他组', async () => {
+test('未授权提前展示时，性别仅在该组确认实际上车后双向可见，不进入大厅、分享、行程存档或其他组', async () => {
   const [driver, a, b] = await Promise.all([login(),login(),login()])
   await driver('profile',{...initial,gender:'male'})
   await a('profile',{...initial,gender:'female'})
@@ -337,7 +337,7 @@ test('性别仅在该组确认实际上车后双向可见，不进入大厅、�
   assert.equal((await a()).user.gender,'female')
 })
 
-test('双身份发布时推荐、申请和接受都不展示性别，解除后换车需重新确认上车', async () => {
+test('未授权提前展示时，推荐、申请和接受都不展示性别，解除后换车需重新确认上车', async () => {
   const [driver, other, passenger] = await Promise.all([login(), login(), login()])
   await driver('profile', { name: '车主', contact: 'wx_driver', gender: 'male' })
   await passenger('profile', { name: '乘客', contact: 'wx_rider', gender: 'female' })
@@ -398,7 +398,7 @@ test('资料和行程跨设备同步，退出仅撤销当前会话，过期后�
   await d('profile', profile)
   t.mock.timers.tick(minute)
   const other = await login(email)
-  assert.deepEqual((await other()).user, { email, ...profile, gender: null, vehicle: null, needsPassword: false })
+  assert.deepEqual((await other()).user, { email, ...profile, gender: null, showGenderEarly: false, vehicle: null, needsPassword: false })
   const { ride } = await d('rides', trip('driver'))
   assert.deepEqual((await other()).ride, ride)
   await other('rides', trip('passenger'), 409)
@@ -1133,6 +1133,162 @@ test('历史按时间倒序，身份切换和同一时刻的多条记录分页�
   assert.equal(all.length,11)
   for(let i=0;i<11;i++)assert.deepEqual(all[10-i], {role:i%2?'passenger':'driver',seats:i%4+1,completedAt:start+Math.floor(i/2)})
   for(const offset of [-1,0.1,'1',null])await me('history',{offset},400)
+})
+
+test('性别提前展示需独立同意，老资料保留旧范围，撤回后不再公开', async () => {
+  const driver = await login(), viewer = await login()
+  const info = { name: '车主', contact: 'wx_driver', gender: 'female' }
+  const legacy = await driver('profile', info)
+  assert.equal(legacy.user.showGenderEarly, false)
+  await driver('rides', trip('driver', {showGenderEarly:true, gender:'male'}))
+  assert.equal((await viewer('board')).items[0].listedGender, undefined)
+  await driver('cancel')
+  await driver('profile', {...info,showGenderEarly:'true'},400)
+  await driver('profile', {...info,gender:null,showGenderEarly:true},400)
+  await driver('profile',{...info,showGenderEarly:true})
+  assert.equal((await driver()).user.showGenderEarly,true)
+  const car = await driver('rides',trip('driver'))
+  assert.equal((await viewer('board')).items[0].listedGender,'female')
+  assert.doesNotMatch(JSON.stringify(car.share),/gender|female|preference/i)
+  await driver('profile', {...info,showGenderEarly:false},409)
+  await driver('cancel')
+  await driver('profile',{...info,showGenderEarly:false})
+  await driver('rides',trip('driver'))
+  assert.equal((await viewer('board')).items[0].listedGender,undefined)
+  await driver('cancel')
+  await driver('profile',{...info,showGenderEarly:true})
+  assert.equal((await driver('profile',{...info,gender:null})).user.showGenderEarly,false)
+})
+
+test('注册选择提前展示后，推荐、邀请、申请与已确认同行展示性别，分享和历史仍脱敏', async () => {
+  const driver = await login(), passenger = device(), email = 'showpreference@sjtu.edu.cn'
+  const ticket = (await verify(passenger,email)).ticket
+  const result = await passenger('auth/setup',{...initial,email,ticket,gender:'female',showGenderEarly:true})
+  assert.equal(result.user.showGenderEarly,true)
+  await driver('profile',{...initial,gender:'female',showGenderEarly:true})
+  const c = await driver('rides',trip('driver',{preference:'female',fare:8.5}))
+  assert.equal(c.share.fare,8.5)
+  const p = await passenger('rides',trip('passenger',{preference:'female'}))
+  const visible = item => {
+    assert.equal(item.listedGender,'female')
+    assert.equal(item.preference,'female')
+    assert.equal(item.fare,item.role==='driver'?8.5:undefined)
+    assert.doesNotMatch(JSON.stringify(item),/wx_test|@sjtu|沪A12345|contact|location|passwordHash/)
+  }
+  visible(p.suggestions[0])
+  visible((await driver()).suggestions[0])
+  const invite = await driver('request',{peerId:p.ride.id})
+  visible(invite.requests[0].peer)
+  visible((await passenger()).requests[0].peer)
+  await driver('respond',{requestId:invite.requests[0].id,decision:'withdraw'})
+  await passenger('request',{peerId:c.ride.id})
+  const request = (await driver()).requests[0]
+  visible(request.peer)
+  const yes = await driver('respond',{requestId:request.id,decision:'accept'})
+  assert.equal(yes.peers[0].gender,'female')
+  assert.equal((await passenger()).peers[0].gender,'female')
+  assert.equal((await passenger()).peers[0].fare,8.5)
+  assert.doesNotMatch(JSON.stringify(c.share),/gender|female|preference/i)
+  await leave(driver)
+  await driver('complete')
+  for (const d of [driver,passenger]) assert.doesNotMatch(JSON.stringify(await d('history')),/gender|female|preference/i)
+})
+
+test('双向检查同行偏好，隐藏、不匹配、伪造资料和分享链接直接上车都不能绕过限制', async () => {
+  const driver = await login(), p = await login()
+  await driver('profile',{...initial,gender:'male',showGenderEarly:true})
+  const car = await driver('rides',trip('driver',{preference:'female'}))
+  const id = car.ride.id
+  for (const [gender,showGenderEarly] of [[null,false],['female',false],['male',true]]) {
+    await p('profile',{...initial,gender,showGenderEarly})
+    const item=(await p('board',{key:car.share.key})).items[0]
+    assert.ok(item.reason)
+    await p('join',{...joinData(id),gender:'female',showGenderEarly:true,listedGender:'female'},409)
+    await p('rides',trip('passenger',{targetId:id}),409)
+    assert.equal((await p()).ride,null)
+    const ride=await p('rides',trip('passenger'))
+    assert.equal(ride.suggestions.length,0)
+    assert.equal((await driver()).suggestions.length,0)
+    await p('request',{peerId:id},409)
+    await driver('request',{peerId:ride.ride.id},409)
+    await p('cancel')
+  }
+  await p('profile',{...initial,gender:'female',showGenderEarly:true})
+  await p('join',{...joinData(id),preference:'female'},409)
+  await p('rides',trip('passenger',{targetId:id,preference:'female'}),409)
+  assert.equal((await driver()).remainingSeats,1)
+  const ok=await p('join',{...joinData(id),preference:'male'})
+  assert.equal(ok.ride.preference,'male')
+  assert.equal(ok.peers[0].gender,'male')
+  await p('cancel')
+  await driver('cancel')
+})
+
+test('整组约车与大厅上车均须主动确认所有同行者符合车主偏好', async () => {
+  const driver=await login(), p=await login()
+  await p('profile',{...initial,gender:'male',showGenderEarly:true})
+  const {ride}=await driver('rides',trip('driver',{seats:3,preference:'male'}))
+  const group={...joinData(ride.id),seats:2}
+  await p('join',group,409)
+  await p('join',{...group,groupConfirmed:'true'},400)
+  await p('join',{...group,groupConfirmed:true})
+  assert.equal((await driver()).remainingSeats,1)
+  await p('cancel')
+  const post=await p('rides',trip('passenger',{seats:2}))
+  assert.equal(post.suggestions.length,0)
+  await driver('request',{peerId:post.ride.id},409)
+  await p('cancel')
+  const confirmed=await p('rides',trip('passenger',{seats:2,groupConfirmed:true}))
+  assert.equal(confirmed.suggestions[0].id,ride.id)
+  assert.equal((await confirm(driver,p)).remainingSeats,1)
+  await p('cancel')
+  await driver('cancel')
+})
+
+test('偏好仅对本趟有效，拒绝非法选项，未公开性别者仍能使用不限行程', async()=>{
+  const d=await login(),p=await login()
+  for(const preference of ['unknown',1,false,{}])await d('rides',trip('driver',{preference}),400)
+  await d('rides',trip('driver',{preference:'male'}))
+  await d('cancel')
+  const car=await d('rides',trip('driver'))
+  await p('join',{...joinData(car.ride.id),preference:'all'},400)
+  await p('join',{...joinData(car.ride.id),preference:'male'},409)
+  assert.equal((await p('rides',trip('passenger',{preference:'female'}))).suggestions.length,0)
+  await p('cancel')
+  await p('join',joinData(car.ride.id))
+  await p('cancel')
+  await d('cancel')
+})
+
+test('V1.4 已填性别和活动行程升级两次后，保留会话和原隐私范围', async () => {
+  const path = join(tmp,'privacy-upgrade.sqlite')
+  const original = process.env.DB_PATH
+  const token = 'd'.repeat(64), email='oldprivacy@sjtu.edu.cn'
+  const db = new DatabaseSync(path)
+  db.exec(`CREATE TABLE accounts(id INTEGER PRIMARY KEY,email TEXT UNIQUE,name TEXT,contact TEXT,gender TEXT,passwordHash TEXT,vehicle TEXT,createdAt INTEGER);
+    CREATE TABLE sessions(digest TEXT PRIMARY KEY,email TEXT,expiresAt INTEGER);
+    CREATE TABLE flow_rides(id INTEGER PRIMARY KEY,owner INTEGER,trip TEXT,driverId INTEGER,location TEXT,phase TEXT,shareKey TEXT);`)
+  db.prepare('INSERT INTO accounts(id,email,name,contact,gender) VALUES (1,?,?,?,?)').run(email,'小周','wx_test','female')
+  db.prepare('INSERT INTO sessions VALUES (?,?,?)').run(hash('sha256',token),email,Date.now()+600000)
+  db.prepare("INSERT INTO flow_rides(id,owner,trip,phase,shareKey) VALUES(1,1,?,'open',?)").run(JSON.stringify(trip('driver')),'9'.repeat(32))
+  db.close()
+  try {
+    process.env.DB_PATH=path
+    for (const i of [1,2]) {
+      const {server:app} = await import('../server.mjs?privacy-upgrade='+i)
+      const t = await testTransport(app,fetchHTTP)
+      try {
+        const headers={cookie:'jws_session='+token,origin:t.origin,'X-Account':email,'Content-Type':'application/json'}
+        const state=await (await t.http(t.origin+'/api/state',{headers})).json()
+        assert.equal(state.user.gender,'female')
+        assert.equal(state.user.showGenderEarly,false)
+        assert.equal(state.ride.id,1)
+        const board=await (await t.http(t.origin+'/api/board',{headers,method:'POST',body:'{}'})).json()
+        assert.equal(board.items.length,1)
+        assert.doesNotMatch(JSON.stringify(board),/gender|female|preference/i)
+      } finally { t.close() }
+    }
+  } finally { process.env.DB_PATH=original }
 })
 
 test('车主行程支持默认 5 元、免费、10 元与自定义车费，乘客在匹配全流程可见且不入历史', async () => {

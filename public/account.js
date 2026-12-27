@@ -43,18 +43,30 @@ export function accountViews({$, icon, esc, state, modal, dialog, send, error, b
     }
     dialog.addEventListener('close',()=>writeDraft(email,null),{once:true})
   }
-  function genderFields(value=null) {
+  function genderFields(value=null, early=false) {
     return `<fieldset class="gender-fields">
       <legend>性别（选填）</legend>
       <div>${[null,'male','female'].map(option=>`<label>
         <input type="radio" name="gender" value="${option||''}" ${option===value?'checked':''}>
         <span>${genderLabel(option)||'不透露'}</span></label>`).join('')}</div>
-      <p>只在会合并确认上车后向同行的车主或对应乘客展示，其他乘客不可见。</p>
-    </fieldset>`
+    </fieldset>
+    <label class="check-line" for="early-gender">
+      <input type="checkbox" id="early-gender" aria-describedby="gender-hint" ${early&&value?'checked':''} ${value?'':'disabled'}>
+      <span>同意在确认同行前展示性别</span>
+    </label>
+    <p class="field-hint" id="gender-hint">开启后，登录用户可在大厅看到车主性别，双方可在推荐、申请和邀请中互相查看。关闭时仅在实际上车后向对应同行者展示。选「不透露」始终隐藏。</p>`
+  }
+  function bindGender() {
+    const early=$('early-gender')
+    for(const radio of dialog.querySelectorAll('input[name="gender"]'))radio.onchange=()=>{
+      early.checked=false
+      early.disabled=!radio.value
+    }
   }
   function profileData() {
     return { name:$('nickname').value.trim(), contact:$('contact').value.trim(),
-      gender:dialog.querySelector('input[name="gender"]:checked')?.value||null }
+      gender:dialog.querySelector('input[name="gender"]:checked')?.value||null,
+      showGenderEarly:!$('early-gender').disabled && $('early-gender').checked }
   }
   function vehicleFields(vehicle) {
     return `<div class="vehicle-fields">
@@ -186,6 +198,7 @@ export function accountViews({$, icon, esc, state, modal, dialog, send, error, b
       continueTo()
     })
     bindPasswords()
+    if(register)bindGender()
     $('back-password').onclick=()=>{
       if(busy())return
       if(change)center()
@@ -198,7 +211,7 @@ export function accountViews({$, icon, esc, state, modal, dialog, send, error, b
     const pending=readDraft(user.email)
     modal('编辑资料',`${identity(user.email)}
       ${pending?'<p>已恢复上次未保存的昵称和联系方式。</p>':''}
-      ${contactFields(pending||user)}${genderFields(user.gender)}
+      ${contactFields(pending||user)}${genderFields(user.gender,user.showGenderEarly)}
       <button class="primary">保存资料</button>
       <button type="button" id="back-center" class="text-action">返回个人中心</button>`,async()=>{
       const field=$('nickname')
@@ -207,6 +220,7 @@ export function accountViews({$, icon, esc, state, modal, dialog, send, error, b
         center('资料已保存。')
       }
     })
+    bindGender()
     rememberContact(user.email)
     $('back-center').onclick=()=>{
       if(busy())return
@@ -257,7 +271,7 @@ export function accountViews({$, icon, esc, state, modal, dialog, send, error, b
       </section>
       <dl class="account-data">
         <div><dt>微信号或手机号</dt><dd>${esc(user.contact)}</dd></div>
-        <div><dt>性别</dt><dd>${genderLabel(user.gender)||'不透露'}</dd></div>
+        <div><dt>性别</dt><dd>${genderLabel(user.gender)||'不透露'}${user.gender?(user.showGenderEarly?' · 已开启提前展示':' · 仅上车后可见'):''}</dd></div>
         <div><dt>常用车辆</dt><dd>${user.vehicle?esc(vehicleSummary(user.vehicle)):'未填写'}</dd></div>
       </dl>
       ${user.needsPassword?'<p class="auth-notice">下次发布行程或从大厅上车前，请用原邮箱设置登录密码。已有行程不受影响。</p>':''}

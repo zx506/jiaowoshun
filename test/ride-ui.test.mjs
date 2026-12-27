@@ -105,6 +105,14 @@ test('预约已可共享位置时，报到按钮仍按到达时间开放', () =>
   assert.match(journey({...state,arrivalReady:true,canShareLocation:false}).next,/我已到达上车点/)
 })
 
+test('确认上车按实际乘客人数区分单人和多人，车主代确认时使用对应乘客组人数', () => {
+  const {boardingPrompt} = rideViews(String, String, String)
+  assert.equal(boardingPrompt(rider), '请确认你已上车。')
+  assert.equal(boardingPrompt({...rider,seats:2}), '请确认你们一行 2 人已经全部上车。')
+  assert.equal(boardingPrompt(driver, {...rider,name:'小禾'}), '请确认小禾（1 人）已上车。')
+  assert.equal(boardingPrompt(driver, {...rider,name:'小禾',seats:2}), '请确认小禾（2 人）已经全部上车。')
+})
+
 test('完成按钮只在出发后显示，末组下车后车主仍能结束行程', () => {
   const {journey} = rideViews(String, String, String)
   const ride = {...driver,phase:'arrived'}
@@ -160,4 +168,25 @@ test('校内地点库覆盖北校区东/南门与闵行校内建筑，支持常�
   assert.ok(matchesPlace('第一餐饮大楼', '一餐'))
   assert.ok(matchesPlace('第一餐饮大楼', '第一餐饮大楼'))
   assert.ok(!matchesPlace('北区博士生公寓南门', '北校区东门'))
+})
+
+test('大厅按已公开性别筛选，卡片区分发布者与偏好，分享文案与历史不带性别', () => {
+  const car = {...driver,listedGender:'female', preference:'male', fare:8.5}
+  const other = {...earlier,listedGender:'male'}
+  const hidden = {...earlier,id:4,gender:'female'}
+  const match = preference => boardResults([car,other,hidden], {start:'',end:'',preference}, now)
+  assert.deepEqual(match('female'), [car])
+  assert.deepEqual(match('male'), [other])
+  assert.equal(match('').length,3)
+  const views = rideViews(String,String,String)
+  const card = views.routeRow(car,'')
+  assert.match(card,/车费 8\.5 元/)
+  assert.match(shareText(car,'link'),/车费 8\.5 元/)
+  assert.match(card,/车主 · 女/)
+  assert.match(card,/仅限男乘客/)
+  assert.match(views.routeRow(hidden,''),/性别未公开/)
+  const apply = views.applications({suggestions:[],requests:[{peer:{...rider,listedGender:'female',seats:2,preference:'female'},expiresAt:now}]})
+  assert.match(apply,/乘客代表 · 女/)
+  assert.match(apply,/仅限女车主/)
+  assert.doesNotMatch(shareText(car,'link')+views.historyRow({...car,completedAt:now}), /女|男|性别|female|preference/)
 })
