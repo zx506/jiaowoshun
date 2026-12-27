@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { boardResults, shareText, rideViews } from '../public/ride-ui.js'
+import { boardResults, shareText, rideViews, fareLabel, fareSummary } from '../public/ride-ui.js'
 import { campusPlaces, matchesPlace, places, searchPlaces } from '../public/places.js'
 
 const now = Date.parse('2026-12-25T23:40:00+08:00')
@@ -36,6 +36,28 @@ test('分享文案使用固定北京时间，不包含备注、账号、联系�
   assert.match(text,/2026-12-26 00:10 发车 · 余 3 座/)
   assert.ok(text.includes(link))
   assert.doesNotMatch(text,/私密|@|wx_test|车牌|31\.04|121\.4|北三门/)
+  assert.match(shareText({...driver, fare: 5}, link), /2026-12-26 00:10 发车 · 余 3 座 · 车费 5 元/)
+  assert.match(shareText({...driver, fare: 0}, link), /2026-12-26 00:10 发车 · 余 3 座 · 免费/)
+})
+
+test('车主车费正确格式化并展示在行程卡片中，乘客行程和无费用旧行程不显示车费标签', () => {
+  assert.equal(fareLabel(0), '免费')
+  assert.equal(fareLabel(5), '5 元')
+  assert.equal(fareLabel(10), '10 元')
+  assert.equal(fareLabel(8.5), '8.5 元')
+  assert.equal(fareLabel(undefined), '')
+  assert.equal(fareLabel(-1), '')
+  assert.equal(fareSummary(0), '免费')
+  assert.equal(fareSummary(5), '车费 5 元')
+  assert.equal(fareSummary(12.5), '车费 12.5 元')
+  assert.equal(fareSummary(null), '')
+  const views = rideViews(String, String, String)
+  assert.match(views.routeRow({...driver, fare: 5}, ''), /class="fare-tag">车费 5 元<\/span>/)
+  assert.match(views.routeRow({...driver, fare: 0}, ''), /class="fare-tag free">免费<\/span>/)
+  assert.match(views.routeRow({...driver, fare: 10}, ''), /class="fare-tag">车费 10 元<\/span>/)
+  assert.match(views.routeRow({...driver, fare: 7.5}, ''), /class="fare-tag">车费 7\.5 元<\/span>/)
+  assert.doesNotMatch(views.routeRow(driver, ''), /fare-tag/)
+  assert.doesNotMatch(views.routeRow({...rider, fare: 5}, ''), /fare-tag|车费/)
 })
 
 test('找车信息在当前行程展示，不混入历史、分享和发车大厅，兼容未填写车辆或型号的旧行程', () => {
@@ -149,7 +171,7 @@ test('校内地点库覆盖北校区东/南门与闵行校内建筑，支持常�
 })
 
 test('大厅按已公开性别筛选，卡片区分发布者与偏好，分享文案与历史不带性别', () => {
-  const car = {...driver,listedGender:'female', preference:'male'}
+  const car = {...driver,listedGender:'female', preference:'male', fare:8.5}
   const other = {...earlier,listedGender:'male'}
   const hidden = {...earlier,id:4,gender:'female'}
   const match = preference => boardResults([car,other,hidden], {start:'',end:'',preference}, now)
@@ -158,6 +180,8 @@ test('大厅按已公开性别筛选，卡片区分发布者与偏好，分享�
   assert.equal(match('').length,3)
   const views = rideViews(String,String,String)
   const card = views.routeRow(car,'')
+  assert.match(card,/车费 8\.5 元/)
+  assert.match(shareText(car,'link'),/车费 8\.5 元/)
   assert.match(card,/车主 · 女/)
   assert.match(card,/仅限男乘客/)
   assert.match(views.routeRow(hidden,''),/性别未公开/)

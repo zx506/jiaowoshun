@@ -379,6 +379,16 @@ function parseVehicle(raw) {
   try { return JSON.parse(raw) } catch { return null }
 }
 
+function fareAmount(value) {
+  if (value === undefined) return 5
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 200) {
+    fail('费用请填写 0 至 200 元之间的数字')
+  }
+  const amount = Math.round(value * 100) / 100
+  if (Math.abs(value - amount) > 1e-9) fail('费用最多填写两位小数')
+  return amount
+}
+
 function validateTrip(data, now, savedVehicle) {
   const { role, seats, departAt } = data
   if (!['driver', 'passenger'].includes(role)) fail('请选择司机或乘客')
@@ -393,6 +403,7 @@ function validateTrip(data, now, savedVehicle) {
   const trip = { role, from, to, departAt, seats, note: data.note?.trim() || '' }
   if (role === 'driver') {
     trip.vehicle = data.vehicle === undefined && savedVehicle ? savedVehicle : vehicleInfo(data.vehicle)
+    trip.fare = fareAmount(data.fare)
   }
   return trip
 }
@@ -544,8 +555,11 @@ function publicStop(point) {
   return { name: '校区周边 · ' + area }
 }
 function listing(row) {
-  const { role, from, to, departAt } = row.trip
-  return { id: row.id, role, from: publicStop(from), to: publicStop(to), departAt, seats: row.remaining }
+  const { role, from, to, departAt, fare } = row.trip
+  return {
+    id: row.id, role, from: publicStop(from), to: publicStop(to), departAt, seats: row.remaining,
+    ...(role === 'driver' && fare != null ? { fare } : {})
+  }
 }
 
 // 分享文案仅用 listing。额外标识仅对登录后的大厅和匹配双方可见。

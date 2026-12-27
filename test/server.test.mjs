@@ -1166,11 +1166,13 @@ test('注册选择提前展示后，推荐、邀请、申请与已确认同行�
   const result = await passenger('auth/setup',{...initial,email,ticket,gender:'female',showGenderEarly:true})
   assert.equal(result.user.showGenderEarly,true)
   await driver('profile',{...initial,gender:'female',showGenderEarly:true})
-  const c = await driver('rides',trip('driver',{preference:'female'}))
+  const c = await driver('rides',trip('driver',{preference:'female',fare:8.5}))
+  assert.equal(c.share.fare,8.5)
   const p = await passenger('rides',trip('passenger',{preference:'female'}))
   const visible = item => {
     assert.equal(item.listedGender,'female')
     assert.equal(item.preference,'female')
+    assert.equal(item.fare,item.role==='driver'?8.5:undefined)
     assert.doesNotMatch(JSON.stringify(item),/wx_test|@sjtu|沪A12345|contact|location|passwordHash/)
   }
   visible(p.suggestions[0])
@@ -1185,6 +1187,7 @@ test('注册选择提前展示后，推荐、邀请、申请与已确认同行�
   const yes = await driver('respond',{requestId:request.id,decision:'accept'})
   assert.equal(yes.peers[0].gender,'female')
   assert.equal((await passenger()).peers[0].gender,'female')
+  assert.equal((await passenger()).peers[0].fare,8.5)
   assert.doesNotMatch(JSON.stringify(c.share),/gender|female|preference/i)
   await leave(driver)
   await driver('complete')
@@ -1286,4 +1289,50 @@ test('V1.4 已填性别和活动行程升级两次后，保留会话和原隐私
       } finally { t.close() }
     }
   } finally { process.env.DB_PATH=original }
+})
+
+test('车主行程支持默认 5 元、免费、10 元与自定义车费，乘客在匹配全流程可见且不入历史', async () => {
+  const [driver, rider, boardRider] = await Promise.all([login(), login(), login()])
+  for (const bad of [-1, 200.01, 1.234, '5', null, {}]) {
+    await driver('rides', trip('driver', { fare: bad }), 400)
+  }
+  const defaultCar = await driver('rides', trip('driver'))
+  assert.equal(defaultCar.ride.fare, 5)
+  assert.equal(defaultCar.share.fare, 5)
+  assert.equal((await boardRider('board')).items[0].fare, 5)
+  await driver('cancel')
+
+  for (const fare of [0, 10, 8.5, 200]) {
+    const car = await driver('rides', trip('driver', { fare }))
+    assert.equal(car.ride.fare, fare)
+    assert.equal(car.share.fare, fare)
+    await driver('cancel')
+  }
+
+  const customCar = await driver('rides', trip('driver', { seats: 2, fare: 12.5 }))
+  assert.equal((await boardRider('board')).items[0].fare, 12.5)
+  assert.equal((await boardRider('board', { key: customCar.share.key })).items[0].fare, 12.5)
+
+  const posted = await rider('rides', trip('passenger', { fare: 99 }))
+  assert.ok(!('fare' in posted.ride))
+  assert.equal(posted.suggestions[0].id, customCar.ride.id)
+  assert.equal(posted.suggestions[0].fare, 12.5)
+  assert.ok(!('fare' in (await driver()).suggestions[0]))
+
+  const pending = await rider('request', { peerId: customCar.ride.id })
+  assert.equal(pending.requests[0].peer.fare, 12.5)
+  const incoming = (await driver()).requests
+  assert.ok(!('fare' in incoming[0].peer))
+
+  await driver('respond', { requestId: incoming[0].id, decision: 'accept' })
+  assert.equal((await rider()).peers[0].fare, 12.5)
+
+  const joined = await boardRider('join', joinData(customCar.ride.id))
+  assert.equal(joined.peers[0].fare, 12.5)
+
+  await leave(driver)
+  await rider('complete')
+  await driver('complete')
+  assert.ok(!('fare' in (await rider('history')).items[0]))
+  assert.ok(!('fare' in (await driver('history')).items[0]))
 })
