@@ -27,6 +27,7 @@ db.exec(`
     name TEXT NOT NULL,
     contact TEXT NOT NULL,
     gender TEXT CHECK (gender IN ('male','female')),
+    showGenderEarly INTEGER NOT NULL DEFAULT 0 CHECK (showGenderEarly IN (0,1)),
     passwordHash TEXT,
     vehicle TEXT,
     createdAt INTEGER
@@ -139,6 +140,7 @@ db.exec(`
 // 旧账号原地升级，保留行程、历史和会话所依赖的 id 与邮箱。NULL 表示未设置。
 const accountColumns = db.prepare('PRAGMA table_info(accounts)').all().map(c => c.name)
 if (!accountColumns.includes('gender')) db.exec("ALTER TABLE accounts ADD COLUMN gender TEXT CHECK (gender IN ('male','female'))")
+if (!accountColumns.includes('showGenderEarly')) db.exec('ALTER TABLE accounts ADD COLUMN showGenderEarly INTEGER NOT NULL DEFAULT 0 CHECK (showGenderEarly IN (0,1))')
 if (!accountColumns.includes('passwordHash')) db.exec('ALTER TABLE accounts ADD COLUMN passwordHash TEXT')
 if (!accountColumns.includes('vehicle')) db.exec('ALTER TABLE accounts ADD COLUMN vehicle TEXT')
 if (!accountColumns.includes('createdAt')) db.exec('ALTER TABLE accounts ADD COLUMN createdAt INTEGER')
@@ -302,6 +304,36 @@ function genderValue(value) {
   fail('请选择男、女或不透露')
 }
 
+// 升级和旧客户端只提交性别时，绝不据此扩大可见范围。
+function genderSettings(data, previous = {}) {
+  const gender = data.gender === undefined ? previous.gender ?? null : genderValue(data.gender)
+  const show = data.showGenderEarly ?? (gender === previous.gender && !!previous.showGenderEarly)
+  if (typeof show !== 'boolean' || (show && !gender)) fail('请先选择性别，再设置提前展示')
+  return { gender, showGenderEarly: show ? 1 : 0 }
+}
+
+function tripPreferences(data, role, seats, user) {
+  const { preference, groupConfirmed } = data
+  if (preference != null && !['male','female'].includes(preference)) fail('请选择有效的同行偏好')
+  if (groupConfirmed !== undefined && typeof groupConfirmed !== 'boolean') fail('请确认同行人员信息')
+  if (groupConfirmed && (role !== 'passenger' || seats < 2 || !user.showGenderEarly || !user.gender)) {
+    fail('多人同行需先在资料中开启性别提前展示')
+  }
+  return { ...(preference ? { preference } : {}), ...(groupConfirmed ? { groupConfirmed: true } : {}) }
+}
+
+// 只使用本人同意提前展示的性别。不能通过反复试探偏好推断未公开的资料。
+function preferenceReason(driver, passenger) {
+  const required = driver.trip.preference
+  const wanted = passenger.trip.preference
+  if (required && passenger.listedGender !== required) {
+    return passenger.listedGender ? '不符合车主的同行偏好' : '需在个人中心选择性别并开启提前展示'
+  }
+  if (required && passenger.trip.seats > 1 && !passenger.trip.groupConfirmed) return '请确认同组所有乘客均符合车主的偏好'
+  if (wanted && driver.listedGender !== wanted) return '这趟车不符合你的车主偏好'
+  return ''
+}
+
 function profile(data) {
   const name = field(data.name, '昵称', 20)
   const contact = field(data.contact, '联系方式', 20)
@@ -438,7 +470,9 @@ const history = db.prepare(`SELECT id, senderId, text, sentAt FROM flow_messages
 const trimHistory = db.prepare(`DELETE FROM flow_messages WHERE id IN (
   SELECT id FROM flow_messages WHERE ${conversation} ORDER BY id DESC LIMIT -1 OFFSET 50)`)
 
-const all = db.prepare('SELECT id, owner, trip, driverId, location, phase, shareKey FROM flow_rides ORDER BY id')
+const all = db.prepare(`SELECT r.id, r.owner, r.trip, r.driverId, r.location, r.phase, r.shareKey,
+    CASE WHEN a.showGenderEarly = 1 THEN a.gender END AS listedGender
+  FROM flow_rides r JOIN accounts a ON a.id=r.owner ORDER BY r.id`)
 const source = db.prepare('SELECT sessionDigest = ? AS mine FROM flow_sources WHERE rideId = ?')
 const pending = db.prepare('SELECT * FROM ride_requests WHERE driver = ? OR passenger = ? ORDER BY id')
 const takeSeat = db.prepare('UPDATE flow_rides SET driverId = ? WHERE id = ? AND driverId IS NULL')
@@ -479,6 +513,8 @@ function compareTrips(a, b, now) {
   if (x.role === y.role) return { reason: '出行身份相同' }
   const [driver, passenger] = x.role === 'driver' ? [a, b] : [b, a]
   if (driver.remaining < passenger.trip.seats) return { reason: '余座不足' }
+  const reason = preferenceReason(driver, passenger)
+  if (reason) return { reason }
   const dt = Math.abs(x.departAt - y.departAt)
   if (dt > windowMs) return { reason: '时间相差超过 15 分钟' }
   const start = distance(x.from, y.from), end = distance(x.to, y.to)
@@ -512,7 +548,14 @@ function listing(row) {
   return { id: row.id, role, from: publicStop(from), to: publicStop(to), departAt, seats: row.remaining }
 }
 
-function catalog(snapshot, now, key, recommendOnly = false) {
+// 分享文案仅用 listing。额外标识仅对登录后的大厅和匹配双方可见。
+function memberListing(row) {
+  return { ...listing(row),
+    ...(row.listedGender ? { listedGender: row.listedGender } : {}),
+    ...(row.trip.preference ? { preference: row.trip.preference } : {}) }
+}
+
+function catalog(snapshot, now, key, recommendOnly = false, viewer = null) {
   const { mine, rows, requests } = snapshot
   const related = new Map(requests.map(r => [r.driver === mine.id ? r.passenger : r.driver, r]))
   const items = []
@@ -528,10 +571,10 @@ function catalog(snapshot, now, key, recommendOnly = false) {
       const reason = status || (own ? '我的行程' : request?.declined ? '已婉拒' :
         request ? (request.sender === mine.id ? '等待回复' : '请在我的行程中确认') : match.reason)
       if (reason) continue
-      items.push({ ...listing(row), ...match, reason, own })
+      items.push({ ...memberListing(row), ...match, reason, own })
     } else {
-      const reason = status || (own ? '我的发车' : mine ? '已有行程' : '')
-      items.push({ ...listing(row), reason, own })
+      const reason = status || (own ? '我的发车' : mine ? '已有行程' : preferenceReason(row, viewer))
+      items.push({ ...(status ? listing(row) : memberListing(row)), reason, own })
     }
   }
   return recommendOnly
@@ -555,18 +598,19 @@ function state(owner, now, digest) {
     meetingAt, arrivalReady, locationReady, canShareLocation: !!sharing?.mine && locationReady,
     share: canShare ? { ...listing(mine), key: mine.shareKey } : null,
     peers: peers.map(r => {
-      // 每组乘客分别确认。占座、车主报到或其他组上车都不能解锁这组资料。
+      // 未授权提前展示时，仍按该组实际上车状态判断。
       const passenger = mine === driver ? r : mine
-      const gender = passenger.phase === 'boarded' && peerGender.get(r.owner)?.gender
+      const gender = r.listedGender || (passenger.phase === 'boarded' && peerGender.get(r.owner)?.gender)
+      const { groupConfirmed, ...peer } = details(r)
       return {
-        ...details(r), ...(gender ? { gender } : {}),
+        ...peer, ...(gender ? { gender } : {}),
         messages: history.all({ rideId: mine.id, peerId: r.id })
       }
     }),
     requests: requests.filter(r => !r.declined).map(r => {
       const peer = byId.get(r.driver === mine.id ? r.passenger : r.driver)
       return { id: r.id, outgoing: r.sender === mine.id, expiresAt: r.expiresAt,
-        peer: { ...listing(peer), near: compareTrips(mine, peer, now).near } }
+        peer: { ...memberListing(peer), near: compareTrips(mine, peer, now).near } }
     }),
     suggestions: canSuggest ? catalog(snapshot, now, null, true).slice(0, 3) : [],
     remainingSeats: mine?.trip.role === 'driver' ? mine.remaining : null,
@@ -667,6 +711,7 @@ function action(path, data, owner, now, user, digest) {
   if (path === '/api/rides') {
     if (mine) fail('你已有进行中的行程，请先完成或取消', 409)
     const trip = { ...validateTrip(data, now, user.vehicle), name: user.name, contact: user.contact }
+    Object.assign(trip, tripPreferences(data, trip.role, trip.seats, user))
     if (trip.role === 'driver' && data.saveVehicle === true && data.vehicle !== undefined) {
       saveVehicle.run(JSON.stringify(trip.vehicle), user.email)
       user.vehicle = trip.vehicle
@@ -687,8 +732,12 @@ function action(path, data, owner, now, user, digest) {
     const status = unavailable(car, now)
     if (status) fail(status, 409)
     if (car.remaining < seats) fail('余座不足，无法一起上车', 409)
+    const prefs = tripPreferences(data, 'passenger', seats, user)
+    const reason = preferenceReason(car, { trip: { ...prefs, seats }, listedGender: user.showGenderEarly ? user.gender : null })
+    if (reason) fail(reason, 409)
     const trip = {
       role: 'passenger',
+      ...prefs,
       from: car.trip.from,
       to: car.trip.to,
       departAt: car.trip.departAt,
@@ -752,8 +801,8 @@ const completedTrips = db.prepare(`
     SELECT 'passenger', passengerRide, seats, completedAt
     FROM ride_history WHERE passengerAccount = $owner
   ) ORDER BY completedAt DESC, tripId DESC LIMIT $limit OFFSET $offset`)
-const account = db.prepare('SELECT id, name, contact, gender, passwordHash, vehicle FROM accounts WHERE email = ?')
-const saveAccount = db.prepare('UPDATE accounts SET name = ?, contact = ?, gender = ? WHERE email = ?')
+const account = db.prepare('SELECT id, name, contact, gender, showGenderEarly, passwordHash, vehicle FROM accounts WHERE email = ?')
+const saveAccount = db.prepare('UPDATE accounts SET name = ?, contact = ?, gender = ?, showGenderEarly = ? WHERE email = ?')
 const saveVehicle = db.prepare('UPDATE accounts SET vehicle = ? WHERE email = ?')
 function transact(path, data, email, digest, now) {
   db.exec('BEGIN IMMEDIATE')
@@ -764,8 +813,8 @@ function transact(path, data, email, digest, now) {
     if (path === '/api/profile' || path === '/api/rides' || path === '/api/join') {
       if (path !== '/api/profile' && !person.passwordHash) fail('请先验证邮箱并设置登录密码', 403)
       Object.assign(person, profile(data))
-      if (path === '/api/profile' && data.gender !== undefined) person.gender = genderValue(data.gender)
-      saveAccount.run(person.name, person.contact, person.gender, email)
+      if (path === '/api/profile') Object.assign(person, genderSettings(data, person))
+      saveAccount.run(person.name, person.contact, person.gender, person.showGenderEarly, email)
     }
     if (path === '/api/vehicle') {
       person.vehicle = data.vehicle === null ? null : JSON.stringify(vehicleInfo(data.vehicle))
@@ -773,7 +822,8 @@ function transact(path, data, email, digest, now) {
     }
     const owner = person?.id ?? null
     const user = person ? { email, name: person.name, contact: person.contact,
-      gender: person.gender, vehicle: parseVehicle(person.vehicle), needsPassword: !person.passwordHash } : null
+      gender: person.gender, showGenderEarly: !!person.showGenderEarly,
+      vehicle: parseVehicle(person.vehicle), needsPassword: !person.passwordHash } : null
     if (path === '/api/history') {
       const { offset = 0 } = data
       if (!Number.isSafeInteger(offset) || offset < 0) fail('无效的历史行程分页位置')
@@ -783,7 +833,8 @@ function transact(path, data, email, digest, now) {
     }
     if (path === '/api/board') {
       if (data.key !== undefined && (typeof data.key !== 'string' || !/^[a-f0-9]{32}$/.test(data.key))) fail('分享链接无效')
-      const items = catalog(rides(owner), now, data.key)
+      const viewer = { trip: { seats: 1 }, listedGender: user.showGenderEarly ? user.gender : null }
+      const items = catalog(rides(owner), now, data.key, false, viewer)
       db.exec('COMMIT')
       return { items }
     }
@@ -896,7 +947,7 @@ async function authenticate(path, input, req, sessionEmail, digest, setSession) 
     if (change && input.currentPassword === input.password) fail('新密码不能与当前密码相同')
   } else {
     ticket = verifiedTicket(email, input.ticket, reset)
-    if (ticket.mode === 'register') registration = { ...profile(input), gender: genderValue(input.gender) }
+    if (ticket.mode === 'register') registration = { ...profile(input), ...genderSettings(input) }
   }
   if (!login) passwordHash = await encodePassword(input.password, email)
 
@@ -913,8 +964,8 @@ async function authenticate(path, input, req, sessionEmail, digest, setSession) 
       fail('账号状态已变化，请重新登录', 409)
     }
     if (registration) {
-      db.prepare('INSERT INTO accounts(email, name, contact, gender, passwordHash, createdAt) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(email, registration.name, registration.contact, registration.gender, passwordHash, now)
+      db.prepare('INSERT INTO accounts(email, name, contact, gender, showGenderEarly, passwordHash, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(email, registration.name, registration.contact, registration.gender, registration.showGenderEarly, passwordHash, now)
       bumpMetric(now, 'register')
     } else if (!login) {
       db.prepare('UPDATE accounts SET passwordHash = ? WHERE email = ?').run(passwordHash, email)

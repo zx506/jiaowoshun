@@ -1,6 +1,6 @@
 import {places, setRoute, pick, closePick, toggleFull, displayPeople, locate, inArea, fit, icon, escapeText as esc} from './map.js'
 import {campusPlaces, searchPlaces, maxEndpointMeters} from './places.js'
-import {rideViews} from './ride-ui.js'
+import {rideViews, preferenceLabel} from './ride-ui.js'
 import {setupBoard} from './board.js'
 import {genderLabel, readDraft, writeDraft} from './profile.js'
 import {accountViews} from './account.js'
@@ -256,6 +256,28 @@ const {login, center, requirePassword, contactFields, rememberContact, vehicleFi
   $, icon, esc, state:()=>state, modal, dialog, send, error, busy:()=>busy
 })
 
+function preferenceFields(role, seats) {
+  const {gender,showGenderEarly}=state.user
+  const visible=showGenderEarly && genderLabel(gender)
+  const note=visible?'已同意提前展示我的性别（'+visible+'）。':'未提前展示性别，只能匹配对性别不限的同行者。'
+  return `<fieldset class="gender-fields ride-preference">
+    <legend>同行偏好 <small>仅本次</small></legend>
+    <div>${['','female','male'].map(option=>`<label>
+      <input type="radio" name="preference" value="${option}" ${!option?'checked':''}>
+      <span>${preferenceLabel(role,option)}</span></label>`).join('')}</div>
+    <p>${note}可在个人中心修改。对方能看到本趟偏好，性别由本人填写。</p>
+  </fieldset>${role==='passenger'?groupField(seats):''}`
+}
+function groupField(seats,required=false) {
+  const {gender,showGenderEarly}=state.user
+  if(seats<2||!showGenderEarly||!genderLabel(gender))return ''
+  return `<div class="group-confirm">
+    <label class="check-line"><input type="checkbox" id="group-confirmed" ${required?'required':''}>
+      <span>我已确认，含我在内的 ${seats} 人均为${genderLabel(gender)}性</span></label>
+    <p class="field-hint">${required?'这趟车有乘客性别限制，整组符合才能上车。':'选填。未确认时只匹配对乘客性别不限的车主。'}</p>
+  </div>`
+}
+
 function confirmTrip(){
   if(state.ride)return $('trips').click()
   const {email,vehicle:savedVehicle}=state.user
@@ -273,6 +295,7 @@ function confirmTrip(){
   </div>`:''
   modal('确认行程',`<p class="account-email">${icon('shield-check')}${esc(email)}</p>
     ${summary(draft)}
+    ${preferenceFields(draft.role,draft.seats)}
     ${pending?'<p>已恢复上次未保存的输入。</p>':''}
     ${contactFields(pending||state.user)}
     ${needsVehicle?`<div id="trip-vehicle-slot">${savedVehicle?savedVehicleHtml:editVehicleHtml(null,true)}</div>`:''}
@@ -280,7 +303,9 @@ function confirmTrip(){
     <p class="sub">${needsVehicle?'发车摘要在发车大厅可见，同学可直接上车，也可以在约车界面发布需求后互相申请。':'行程发布后，可从顺路推荐寻找车主或等待车主邀请。'}昵称和联系方式存入账号。确认同行或上车后，本设备如已获定位授权，会立即向${needsVehicle?'已确认的乘客':'车主'}共享位置。预约行程也一样，可随时停止。</p>
     <button class="primary">${action}</button>`,async()=>{
     if(state.ride)return
-    const data={name:$('nickname').value.trim(),contact:$('contact').value.trim()}
+    const data={name:$('nickname').value.trim(),contact:$('contact').value.trim(),
+      preference:dialog.querySelector('input[name="preference"]:checked')?.value||null,
+      groupConfirmed:$('group-confirmed')?.checked===true}
     if(!data.name||!data.contact)return error('请填写昵称和联系方式。')
     if(needsVehicle&&(!savedVehicle||customVehicle)){
       data.vehicle=vehicleInput()
@@ -351,7 +376,9 @@ $('trips').onclick=function trips(){
 }
 $('help').onclick=()=>modal('使用帮助',`
   <h3>如何登录？</h3><p>用 @sjtu.edu.cn 邮箱和交我顺密码登录。注册时先验证邮箱，再设置密码并填写昵称和联系方式。忘记密码可通过邮箱重置。</p>
-  <h3>怎样修改资料？</h3><p>点右上角头像进入个人中心，可查看行程、管理常用车辆、设置或修改密码、退出登录。没有进行中的行程时可编辑资料，常用车辆可随时管理，保存后发车时自动带出，不会改动已发布的行程。性别默认不透露，填写后只在会合并确认上车后向对应的车主或乘客展示。</p>
+  <h3>怎样修改资料？</h3><p>点右上角头像进入个人中心，可查看行程、管理常用车辆、设置或修改密码、退出登录。没有进行中的行程时可编辑资料，常用车辆可随时管理，保存后发车时自动带出，不会改动已发布的行程。</p>
+  <h3>怎样选择同行者？</h3><p>每趟发布时可选择同行偏好，默认不限。发车大厅也能按车主性别筛选。对方有性别要求时，你需要在「个人中心 → 编辑资料」填写并同意提前展示性别。多人约车还要确认每位同行者均符合要求。性别由本人填写，未经核验。</p>
+  <h3>谁可以看到我的性别？</h3><p>默认不透露。开启提前展示后，登录用户可在发车大厅查看车主性别，双方可在推荐、邀请和申请中看到对方性别。未开启时，已填写的性别仅在确认实际上车后向对应的车主或乘客展示。群分享文案和历史记录均不显示性别。</p>
   <h3>如何顺路同行？</h3><p>选择乘客或车主，确认上车点、目的地、出发时间和人数。车主可先在个人中心保存车牌、颜色和型号，发车时自动带出，也可临时修改。双方确认后，乘客可在行程面板或「我的行程」查看车辆信息。</p>
   <h3>如何找到同行者？</h3><p>在「发车大厅」里乘客只能看到车主发车并可直接点「上车」。退出大厅回到约车界面后，乘客也可以选择「我是乘客」发布找车行程。同向、出发时间相差不超过 15 分钟、起终点各相距不超过 ${maxEndpointMeters} 米且空座充足时，双方会收到顺路推荐并可互相申请（10 分钟未处理或停止接单时失效）。</p>
   <h3>如何上车？</h3><p>车主计划出发前 10 分钟起，到达约定地点后点「我已到达上车点」。车主到达后，乘客或车主可逐组确认上车。所有人上车后由车主确认出发，不再接受新乘客。到站后乘客可分组完成，车主可结束整车行程。</p>
@@ -373,8 +400,8 @@ function openBoard(){
 }
 $('board').onclick=openBoard
 $('open-board').onclick=openBoard
-function joinShuttle(item){
-  if(!state.user||state.user.needsPassword)return requirePassword(()=>joinShuttle(item))
+function joinShuttle(item,preference=null){
+  if(!state.user||state.user.needsPassword)return requirePassword(()=>joinShuttle(item,preference))
   if(!item || item.reason)return
   const {email}=state.user
   const pending=!state.ride&&readDraft(email)
@@ -382,8 +409,10 @@ function joinShuttle(item){
   const maxSeats=Math.min(4,item.seats)
   let seats=1
   modal('确认上车',views.routeRow(item,'')+
-    `<label>上车人数</label>
+    `<p class="field-hint">${preference?'我的偏好 · '+preferenceLabel('passenger',preference)+'。':''}性别由本人填写，未经核验。</p>
+    <label>上车人数</label>
     <div class="choice-row join-seats" id="join-seats" style="--cols:${maxSeats}">${Array.from({length:maxSeats},(_,i)=>`<button type="button" aria-pressed="${i===0}" data-n="${i+1}">${i+1} 人</button>`).join('')}</div>
+    <div id="join-group"></div>
     <label for="join-note">备注（选填）</label>
     <textarea id="join-note" rows="2" maxlength="120" placeholder="例如：在南门外等，带一件行李"></textarea>
     ${contactFields(person)}
@@ -392,6 +421,8 @@ function joinShuttle(item){
     <button class="primary">确认上车</button>`,async()=>{
       const data={
         driverId:item.id,
+        preference,
+        groupConfirmed:$('group-confirmed')?.checked===true,
         seats,
         note:$('join-note').value.trim(),
         name:$('nickname').value.trim(),
@@ -405,7 +436,9 @@ function joinShuttle(item){
       }
     })
   for(const b of content.querySelectorAll('#join-seats [data-n]'))b.onclick=()=>{
+    if(seats===Number(b.dataset.n))return
     seats=Number(b.dataset.n)
+    $('join-group').innerHTML=groupField(seats,!!item.preference)
     for(const option of content.querySelectorAll('#join-seats [data-n]'))option.setAttribute('aria-pressed',option===b)
   }
   rememberContact(email)
@@ -564,6 +597,10 @@ function renderOngoing(){
     <p class="journey-hint">${hint}</p>
     ${timeline}
     ${summary(ride)}
+    ${ride.preference?'<div class="match-tags"><strong>我的偏好 · '+preferenceLabel(ride.role,ride.preference)+'</strong></div>':''}
+    ${!driver && ride.seats>1 && !peers.length
+      ? '<p class="sub">'+(ride.groupConfirmed?'已确认 '+ride.seats+' 人均为'+genderLabel(state.user.gender)+'性。':'未确认整组性别，仅推荐对乘客性别不限的车主。')+'</p>'
+      :''}
     ${ride.note?'<p>我的备注 · '+esc(ride.note)+'</p>':''}
     ${next}
     ${peers.length?`<div class="row location-status">

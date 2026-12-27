@@ -12,6 +12,17 @@ dialog:has(.board-view){width:min(510px,calc(100vw - 32px))}
 .route-filter input{min-width:0;padding:10px 12px;min-height:44px}
 #reverse{width:36px;height:40px;color:#4b6390;flex-shrink:0;transform:rotate(90deg)}
 .board-filter{margin-top:10px}
+.match-tags{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:10px 0;font-size:13px}
+.match-tags span,.match-tags strong{padding:5px 9px;border-radius:8px;font-weight:500}
+.match-tags span{background:#f1f4f8;color:#465773}
+.match-tags strong{background:#ebf2ff;color:#1c59bf}
+.ride-preference small{font-weight:400;color:var(--gray);margin-left:4px}
+.ride-preference label span{font-size:clamp(12px,3.6vw,14px);white-space:nowrap}
+.check-line{display:flex;gap:9px;align-items:flex-start;font-size:14px;font-weight:500;line-height:1.5;margin-top:13px;cursor:pointer}
+.check-line input{width:18px;height:18px;min-height:0;margin:1px 0 0;padding:0;flex:none;appearance:auto;accent-color:var(--blue)}
+.check-line input:disabled+span{color:var(--gray);cursor:default}
+.group-confirm{border-left:3px solid #3875e5;padding:10px 12px;margin:12px 0 0;border-radius:6px;background:#f2f6ff}
+.group-confirm label{margin-top:0}
 .board-filter select{font:inherit;font-size:14px;min-width:0;flex:1;background:white;border:1px solid #dde4ef;border-radius:11px;color:#41506a;padding:9px;height:42px}
 #content .board-view .row{margin:12px 0 0}
 #content .board-view .row button{flex:none;padding:0 6px}

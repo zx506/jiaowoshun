@@ -1,4 +1,10 @@
 import {matchesPlace, maxEndpointMeters, nearEndpointMeters} from './places.js'
+import {genderLabel} from './profile.js'
+
+export function preferenceLabel(role, value) {
+  const gender = genderLabel(value)
+  return gender ? '仅限' + gender + (role === 'driver' ? '乘客' : '车主') : '不限'
+}
 
 function beijingTime(ms) {
   return new Date(ms + 8 * 3600000).toISOString().slice(0,16).replace('T',' ')
@@ -22,6 +28,7 @@ export function boardResults(items, filters, now) {
   const {time, start, end} = filters
   const day = ms => Math.floor((ms + 8 * 3600000) / 86400000)
   const result = items.filter(item => {
+    if (filters.preference && item.listedGender !== filters.preference) return false
     if (time === 'hour' && item.departAt > now + 3600000) return false
     if (time === 'today' && day(item.departAt) !== day(now)) return false
     if (time === 'tomorrow' && day(item.departAt) !== day(now) + 1) return false
@@ -55,12 +62,16 @@ export function rideViews(icon, esc, timeLabel) {
   }
   function routeRow(item, actions) {
     const driver = item.role === 'driver'
+    const gender = genderLabel(item.listedGender)
+    const who = driver ? '车主' : item.seats > 1 ? '乘客代表' : '乘客'
     const near = item.near == null ? '' : item.near ? `两端均在 ${nearEndpointMeters} 米内` : `至少一端相差 ${nearEndpointMeters}–${maxEndpointMeters} 米`
     return `<article class="ride-row">
       <div class="schedule"><strong>${timeLabel(item.departAt)}</strong>
         <span class="${driver?'offering':'seeking'}">${driver?'车找人 · 余 '+item.seats+' 座':'人找车 · '+item.seats+' 人'}</span>
       </div>
       <div class="pair"><div>${esc(item.from.name)}</div><div>${esc(item.to.name)}</div></div>
+      <div class="match-tags"><span>${who} · ${gender||'性别未公开'}</span>
+        ${item.preference?'<strong>'+preferenceLabel(item.role,item.preference)+'</strong>':''}</div>
       ${near?'<p class="proximity">'+near+'</p>':''}
       <div class="ride-actions">${actions}</div>
     </article>`

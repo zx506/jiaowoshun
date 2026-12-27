@@ -12,9 +12,9 @@ export function setupBoard({$, icon, views, modal, dialog, content, state, login
     if(!dialog.open || !list)return
     const items=currentKey?entries:boardResults(entries,{
       start:$('board-from').value, end:$('board-to').value,
-      time:$('board-time').value
+      time:$('board-time').value, preference:$('board-gender').value
     }, Date.now())
-    $('board-count').textContent=currentKey?'群友分享的发车':items.length+' 趟可上车'
+    $('board-count').textContent=currentKey?'群友分享的发车':'共 '+items.length+' 趟发车'
     const body=items.map(item=>views.routeRow(item,views.boardingAction(item))).join('') ||
       `<div class="empty">${icon('route')}<h3>${currentKey?'这趟车已不可上车':'暂时没有可上车的车次'}</h3>
       <p>${currentKey?'发车可能已取消、完成或过期。':'换个时间或地点试试，也可以返回约车界面发布行程。'}</p></div>`
@@ -60,6 +60,7 @@ export function setupBoard({$, icon, views, modal, dialog, content, state, login
       </div>
       <div class="board-filter">
         <select id="board-time" aria-label="发车时间范围"><option value="">全部时间</option><option value="hour">一小时内</option><option value="today">今天</option><option value="tomorrow">明天</option></select>
+        <select id="board-gender" aria-label="车主性别"><option value="">车主性别不限</option><option value="female">仅限女车主</option><option value="male">仅限男车主</option></select>
       </div>`}
       <section class="board-view">
         <div class="row"><strong id="board-count" aria-live="polite">正在加载…</strong>
@@ -73,7 +74,7 @@ export function setupBoard({$, icon, views, modal, dialog, content, state, login
       else {dialog.close(); $('trips').focus(); $('sheet').scrollTop=0}
     }
     if(!key) {
-      for(const id of ['board-from','board-to','board-time'])$(id).oninput=render
+      for(const id of ['board-from','board-to','board-time','board-gender'])$(id).oninput=render
       $('reverse').onclick=()=>{
         const a=$('board-from'), b=$('board-to')
         const value=a.value
@@ -87,7 +88,11 @@ export function setupBoard({$, icon, views, modal, dialog, content, state, login
       const b=e.target.closest('[data-join]')
       if(!b)return
       const item=entries.find(x=>x.id===Number(b.dataset.join))
-      if(item){stop();join(item)}
+      if(item){
+        const preference=currentKey?null:$('board-gender').value||null
+        stop()
+        join(item,preference)
+      }
     }
     dialog.addEventListener('close',stop,{once:true})
     poll=setInterval(()=>{

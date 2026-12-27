@@ -139,3 +139,22 @@ test('校内地点库覆盖北校区东/南门与闵行校内建筑，支持常�
   assert.ok(matchesPlace('第一餐饮大楼', '第一餐饮大楼'))
   assert.ok(!matchesPlace('北区博士生公寓南门', '北校区东门'))
 })
+
+test('大厅按已公开性别筛选，卡片区分发布者与偏好，分享文案与历史不带性别', () => {
+  const car = {...driver,listedGender:'female', preference:'male'}
+  const other = {...earlier,listedGender:'male'}
+  const hidden = {...earlier,id:4,gender:'female'}
+  const match = preference => boardResults([car,other,hidden], {start:'',end:'',preference}, now)
+  assert.deepEqual(match('female'), [car])
+  assert.deepEqual(match('male'), [other])
+  assert.equal(match('').length,3)
+  const views = rideViews(String,String,String)
+  const card = views.routeRow(car,'')
+  assert.match(card,/车主 · 女/)
+  assert.match(card,/仅限男乘客/)
+  assert.match(views.routeRow(hidden,''),/性别未公开/)
+  const apply = views.applications({suggestions:[],requests:[{peer:{...rider,listedGender:'female',seats:2,preference:'female'},expiresAt:now}]})
+  assert.match(apply,/乘客代表 · 女/)
+  assert.match(apply,/仅限女车主/)
+  assert.doesNotMatch(shareText(car,'link')+views.historyRow({...car,completedAt:now}), /女|男|性别|female|preference/)
+})
